@@ -51,6 +51,9 @@ export interface TrainPositionSnapshot {
   currentDelayMin: number;
   predictedNextDelayMin: number;
   destinationDelayMin: number;
+  totalDelayAbsorbedMin: number;
+  recoveryStationsCount: number;
+  recoveryStationsTotal: number;
   status: TrainDelayStatus;
 }
 
@@ -60,12 +63,15 @@ export interface TrainPositionSnapshot {
  */
 export function getTrainPositionSnapshot(
   journey: StationJourneyPoint[],
-  originStationCode?: string
+  originStationCode?: string,
+  overrideIndex?: number | null
 ): TrainPositionSnapshot | null {
   if (!journey.length) return null;
 
   let currentIndex = -1;
-  if (originStationCode) {
+  if (typeof overrideIndex === "number" && overrideIndex >= 0 && overrideIndex < journey.length) {
+    currentIndex = overrideIndex;
+  } else if (originStationCode) {
     currentIndex = journey.findIndex((p) => p.station_code === originStationCode);
   }
   if (currentIndex === -1) {
@@ -82,6 +88,9 @@ export function getTrainPositionSnapshot(
   const currentDelayMin = currentStation.predicted_delay_min;
   const predictedNextDelayMin = nextStation ? nextStation.predicted_delay_min : currentDelayMin;
   const destinationDelayMin = destinationStation.predicted_delay_min;
+  const totalDelayAbsorbedMin =
+    Math.round(journey.reduce((acc, p) => acc + p.recovery_amount_min, 0) * 10) / 10;
+  const recoveryStationsCount = journey.filter((p) => p.recovery_amount_min > 0).length;
 
   return {
     currentStation,
@@ -91,6 +100,9 @@ export function getTrainPositionSnapshot(
     currentDelayMin,
     predictedNextDelayMin,
     destinationDelayMin,
+    totalDelayAbsorbedMin,
+    recoveryStationsCount,
+    recoveryStationsTotal: journey.length,
     status: getTrainStatusFromDelay(currentDelayMin),
   };
 }

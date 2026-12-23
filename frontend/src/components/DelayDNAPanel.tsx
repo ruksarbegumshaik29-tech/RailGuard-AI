@@ -19,6 +19,7 @@ import {
 } from "lucide-react";
 import type {
   DelayDNAFingerprint,
+  DelayDNAHistoryRecord,
   SimulationHistoryRecord,
   TrainRecord,
 } from "../types";
@@ -31,6 +32,7 @@ interface Props {
   selectedTrainId: string;
   onSelectTrain?: (trainId: string) => void;
   history: SimulationHistoryRecord[];
+  dnaHistory?: DelayDNAHistoryRecord[];
 }
 
 export default function DelayDNAPanel({
@@ -39,6 +41,7 @@ export default function DelayDNAPanel({
   selectedTrainId,
   onSelectTrain,
   history,
+  dnaHistory = [],
 }: Props) {
   if (!dna) return null;
 
@@ -285,17 +288,29 @@ export default function DelayDNAPanel({
                 </div>
               )}
               <div className="space-y-1 max-h-24 overflow-y-auto pr-1">
-                {history.slice(0, 3).map((rec) => (
+                {(dnaHistory.length > 0 ? dnaHistory.slice(0, 3) : []).map((d) => (
                   <div
-                    key={rec.id}
+                    key={d.id}
                     className="p-2 rounded-lg bg-white border border-[#E2ECF6] flex justify-between gap-2 text-[10px]"
                   >
-                    <span className="font-medium text-slate-800 truncate">{rec.scenario_name}</span>
+                    <span className="font-semibold text-sky-700 truncate">{d.fingerprint_id}</span>
                     <span className="text-slate-500 shrink-0 tabular-nums">
-                      {rec.weather} • +{rec.train1_delay_min}m
+                      {d.weather_category} • {d.propagation_intensity_score}/100
                     </span>
                   </div>
                 ))}
+                {dnaHistory.length === 0 &&
+                  history.slice(0, 3).map((rec) => (
+                    <div
+                      key={rec.id}
+                      className="p-2 rounded-lg bg-white border border-[#E2ECF6] flex justify-between gap-2 text-[10px]"
+                    >
+                      <span className="font-medium text-slate-800 truncate">{rec.scenario_name}</span>
+                      <span className="text-slate-500 shrink-0 tabular-nums">
+                        {rec.weather} • +{rec.train1_delay_min}m
+                      </span>
+                    </div>
+                  ))}
               </div>
             </div>
           )}

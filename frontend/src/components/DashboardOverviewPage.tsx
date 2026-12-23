@@ -16,8 +16,9 @@ import {
   TrendingUp,
   Users,
 } from "lucide-react";
-import type { NavSection, StationJourneyPoint, TrainRecord } from "../types";
+import type { DashboardSummary, NavSection, StationJourneyPoint, TrainRecord } from "../types";
 import { parseTrainRecord, type TrainPositionSnapshot } from "../utils/trainHelpers";
+import TrainSearchAndOverviewPanel from "./TrainSearchAndOverviewPanel";
 import { SectionCard, StatusBadge } from "./ui/ControlPrimitives";
 
 interface Props {
@@ -39,6 +40,13 @@ interface Props {
   scenarioName: string;
   weatherLabel: string;
   onNavigate: (nav: NavSection) => void;
+  summary?: DashboardSummary | null;
+  startStationCode?: string;
+  initialDelayMin?: number;
+  rainfallMm?: number;
+  fogSeverity?: number;
+  externalStepIndex?: number | null;
+  onPositionChange?: (stepIndex: number, segmentProgress: number) => void;
 }
 
 const FEATURE_CARDS: Array<{
@@ -123,6 +131,13 @@ export default function DashboardOverviewPage({
   scenarioName,
   weatherLabel,
   onNavigate,
+  summary = null,
+  startStationCode = "DVD",
+  initialDelayMin = 25,
+  rainfallMm = 5,
+  fogSeverity = 0.85,
+  externalStepIndex = null,
+  onPositionChange,
 }: Props) {
   const [quickQuery, setQuickQuery] = useState("");
   const parsedTrains = trains.map(parseTrainRecord);
@@ -192,6 +207,25 @@ export default function DashboardOverviewPage({
           <div className="text-[11px] text-slate-500 mt-0.5 truncate">{kpis.predictedDelaySub}</div>
         </div>
       </div>
+
+      {/* Prominent Train Search & Interactive Leaflet Route Tracking */}
+      <TrainSearchAndOverviewPanel
+        trains={trains}
+        selectedTrainId={selectedTrainId}
+        onSelectTrain={onSelectTrain}
+        snapshot={snapshot}
+        weatherLabel={weatherLabel}
+        startStationCode={startStationCode}
+        initialDelayMin={initialDelayMin}
+        rainfallMm={rainfallMm}
+        fogSeverity={fogSeverity}
+        onNavigateToDigitalTwin={() => onNavigate("digital-twin")}
+        onNavigateToAnalysis={() => onNavigate("ai-analysis")}
+        showHistory={false}
+        mapHeightClassName="h-[320px]"
+        externalStepIndex={externalStepIndex}
+        onPositionChange={onPositionChange}
+      />
 
       {/* Simulation Status + Quick Train Search Shortcut */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
@@ -326,6 +360,38 @@ export default function DashboardOverviewPage({
           </SectionCard>
         </div>
       </div>
+
+      {/* Live Backend & Database Summary Strip */}
+      {summary && (
+        <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-6 gap-2.5 text-[11px]">
+          <div className="bg-white/90 border border-[#D8E5F2] rounded-xl px-3 py-2.5">
+            <div className="text-[10px] text-slate-500">Database</div>
+            <div className="font-bold text-slate-900 uppercase">
+              {summary.database.dialect} ({summary.database.tables_count} tables)
+            </div>
+          </div>
+          <div className="bg-white/90 border border-[#D8E5F2] rounded-xl px-3 py-2.5">
+            <div className="text-[10px] text-slate-500">Stations</div>
+            <div className="font-bold text-slate-900 tabular-nums">{summary.counts.stations}</div>
+          </div>
+          <div className="bg-white/90 border border-[#D8E5F2] rounded-xl px-3 py-2.5">
+            <div className="text-[10px] text-slate-500">Simulations</div>
+            <div className="font-bold text-sky-700 tabular-nums">{summary.counts.simulations}</div>
+          </div>
+          <div className="bg-white/90 border border-[#D8E5F2] rounded-xl px-3 py-2.5">
+            <div className="text-[10px] text-slate-500">ML Predictions</div>
+            <div className="font-bold text-indigo-700 tabular-nums">{summary.counts.predictions}</div>
+          </div>
+          <div className="bg-white/90 border border-[#D8E5F2] rounded-xl px-3 py-2.5">
+            <div className="text-[10px] text-slate-500">Model R² (Synthetic)</div>
+            <div className="font-bold text-teal-700 tabular-nums">{summary.model_metrics.r2_score}</div>
+          </div>
+          <div className="bg-white/90 border border-[#D8E5F2] rounded-xl px-3 py-2.5">
+            <div className="text-[10px] text-slate-500">Model MAE</div>
+            <div className="font-bold text-slate-900 tabular-nums">{summary.model_metrics.mae_min} min</div>
+          </div>
+        </div>
+      )}
 
       {/* Compact System Feature Cards */}
       <div className="space-y-3">

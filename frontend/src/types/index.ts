@@ -208,6 +208,10 @@ export interface SimulateResponse {
   passenger_impact: PassengerImpactSummary;
   active_incidents_count: number;
   incident_warning?: string | null;
+  total_delay_absorbed_min?: number;
+  recovery_stations_count?: number;
+  recovery_stations_total?: number;
+  recovery_buffer_utilization_pct?: number;
 }
 
 export interface IncidentRecord {
@@ -275,15 +279,84 @@ export interface StationRecord {
   platforms: number;
   has_loop: number;
   characteristics: string;
+  latitude?: number | null;
+  longitude?: number | null;
 }
 
 export interface TrainRecord {
   id: string;
   name: string;
+  train_number?: string;
   priority: number;
   departure_time: string;
   assumed_passengers: number;
   service_type: string;
+}
+
+export interface TrackedRouteStation extends StationJourneyPoint {
+  latitude: number | null;
+  longitude: number | null;
+  platforms?: number;
+  has_loop?: number;
+}
+
+export interface TrainTrackingPosition {
+  latitude: number;
+  longitude: number;
+  distance_km: number;
+  delay_min: number;
+  segment_progress: number;
+  between_stations: string;
+}
+
+export interface TrainPassengerImpactEstimate {
+  assumed_passengers: number;
+  current_delay_min: number;
+  passenger_minutes_lost: number;
+  severity: "Low" | "Moderate" | "High" | string;
+  assumption_note: string;
+}
+
+export interface TrainTrackingResponse {
+  data_mode: string;
+  tracking_mode: string;
+  live_gps_available: boolean;
+  simulated_timestamp?: string;
+  coordinate_source?: string;
+  start_station_code?: string;
+  train: TrainRecord;
+  current_index: number;
+  segment_progress?: number;
+  progress_pct: number;
+  distance_covered_km?: number;
+  total_distance_km?: number;
+  movement_status: string;
+  train_position?: TrainTrackingPosition;
+  passenger_impact_estimate?: TrainPassengerImpactEstimate;
+  previous_station: TrackedRouteStation | null;
+  current_station: TrackedRouteStation;
+  next_station: TrackedRouteStation | null;
+  destination_station: TrackedRouteStation;
+  recovery_buffer_utilization_pct: number;
+  total_delay_absorbed_min?: number;
+  recovery_stations_count?: number;
+  recovery_stations_total?: number;
+  route: TrackedRouteStation[];
+}
+
+export interface TrainTrackingHistoryRecord {
+  id: number;
+  train_id: string;
+  station_code: string;
+  previous_station_code: string | null;
+  next_station_code: string | null;
+  latitude: number;
+  longitude: number;
+  progress_pct: number;
+  delay_min: number;
+  movement_status: string;
+  tracking_mode: string;
+  created_at: string;
 }
 
 export interface RippleRequest {
@@ -306,6 +379,9 @@ export interface RippleResponse {
   journey: StationJourneyPoint[];
   delay_dna: DelayDNAFingerprint;
   total_propagated_delay_min: number;
+  total_delay_absorbed_min?: number;
+  recovery_stations_count?: number;
+  recovery_stations_total?: number;
   affected_stations_count: number;
   recovery_buffer_utilization_pct: number;
 }
@@ -318,4 +394,81 @@ export interface SimulationHistoryRecord {
   recommended_strategy: string;
   passenger_minutes_lost: number;
   created_at: string;
+}
+
+export interface PredictionHistoryRecord {
+  id: number;
+  train_id: string;
+  station_code: string;
+  previous_delay_min: number;
+  weather_category: string;
+  rainfall_mm: number;
+  fog_severity: number;
+  predicted_next_delay_min: number;
+  delay_change_min: number;
+  uncertainty_std_min: number;
+  ci_low_min: number;
+  ci_high_min: number;
+  model_name: string;
+  created_at: string;
+}
+
+export interface DelayDNAHistoryRecord {
+  id: number;
+  fingerprint_id: string;
+  train_id: string;
+  original_delay_source: string;
+  weather_category: string;
+  propagation_intensity_score: number;
+  total_accumulated_delay_min: number;
+  major_bottlenecks: string[];
+  recovery_stations: string[];
+  created_at: string;
+}
+
+export interface RecoveryPlanRecord {
+  id: number;
+  scenario_id: number | null;
+  scenario_name: string;
+  strategy_id: string;
+  strategy_name: string;
+  final_delay_train1_min: number;
+  final_delay_train2_min: number;
+  total_propagated_delay_min: number;
+  delay_reduction_min: number;
+  passenger_minutes_lost: number;
+  fairness_score: number;
+  objective_score: number;
+  recommended: boolean;
+  created_at: string;
+}
+
+export interface DashboardSummary {
+  data_mode: string;
+  model_label: string;
+  model_metrics: {
+    model_name: string;
+    mae_min: number;
+    rmse_min: number;
+    r2_score: number;
+    dataset_size: number;
+  };
+  counts: {
+    stations: number;
+    trains: number;
+    simulations: number;
+    predictions: number;
+    delay_dna_records: number;
+    recovery_plans: number;
+    what_if_runs: number;
+    active_incidents: number;
+  };
+  database: {
+    dialect: string;
+    orm: string;
+    migrations: string;
+    configured_via_env: boolean;
+    tables_count: number;
+    url_scheme: string;
+  };
 }

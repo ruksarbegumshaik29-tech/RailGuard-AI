@@ -16,6 +16,7 @@ import {
   Info,
   Loader2,
   MapPin,
+  Pause,
   Play,
   Radio,
   RotateCcw,
@@ -28,17 +29,27 @@ import type {
   DayOfWeekType,
   SimulateResponse,
   StationJourneyPoint,
+  StationRecord,
   TimeOfTravel,
+  TrackedRouteStation,
   TrainRecord,
   WeatherCategory,
 } from "../types";
+import { api } from "../services/api";
 import {
   getTrainPositionSnapshot,
   parseTrainRecord,
 } from "../utils/trainHelpers";
+import CorridorLeafletMap from "./CorridorLeafletMap";
 import { SectionCard, StatusBadge } from "./ui/ControlPrimitives";
 
 const STATIONS = ["VSKP", "DVD", "AKP", "YLM", "TUNI", "ANV", "SLO", "RJY"];
+const TWIN_SPEED_OPTIONS = [
+  { label: "0.5×", value: 0.5, tickMs: 520 },
+  { label: "1×", value: 1, tickMs: 280 },
+  { label: "2×", value: 2, tickMs: 150 },
+  { label: "4×", value: 4, tickMs: 85 },
+] as const;
 
 export interface TwinFormState {
   scenario_name: string;
@@ -69,6 +80,12 @@ interface Props {
   onSelectTrain: (trainId: string) => void;
   selectedTrainJourney?: StationJourneyPoint[] | null;
   loading: boolean;
+  simStepIndex?: number | null;
+  simSegmentProgress?: number;
+  onPositionChange?: (stepIndex: number, segmentProgress: number) => void;
+  totalDelayAbsorbedMin?: number;
+  recoveryStationsCount?: number;
+  recoveryStationsTotal?: number;
 }
 
 export default function DigitalTwinPanel({
@@ -83,11 +100,46 @@ export default function DigitalTwinPanel({
   onSelectTrain,
   selectedTrainJourney,
   loading,
+  simStepIndex = null,
+  simSegmentProgress = 0,
+  onPositionChange,
+  totalDelayAbsorbedMin,
+  recoveryStationsCount,
+  recoveryStationsTotal,
 }: Props) {
   const isTrain2 = selectedTrainId === "17240_VSKP_RJY_PASS";
   const activeOrigin = isTrain2 ? form.train2_start_station : form.train1_start_station;
   const [selectedStationCode, setSelectedStationCode] = useState<string>(activeOrigin);
-  const [animStep, setAnimStep] = useState<number | null>(null);
+  const [animState, setAnimState] = useState<"idle" | "running" | "paused" | "completed">("idle");
+  const [animSpeed, setAnimSpeed] = useState<number>(1);
+  const [localStep, setLocalStep] = useState<number | null>(simStepIndex);
+  const [localSegProg, setLocalSegProg] = useState<number>(simSegmentProgress);
+  const [stationsMeta, setStationsMeta] = useState<Record<string, StationRecord>>({});
+
+  useEffect(() => {
+    setLocalStep(simStepIndex);
+  }, [simStepIndex]);
+
+  useEffect(() => {
+    setLocalSegProg(simSegmentProgress);
+  }, [simSegmentProgress]);
+
+  useEffect(() => {
+    if (mode !== "twin" || Object.keys(stationsMeta).length > 0) return;
+    let active = true;
+    api
+      .stations()
+      .then((res) => {
+        if (!active) return;
+        const map: Record<string, StationRecord> = {};
+        for (const s of res.stations) map[s.code] = s;
+        setStationsMeta(map);
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, [mode, stationsMeta]);
 
   const parsedTrains = trains.map(parseTrainRecord);
   const activeTrainInfo =
@@ -110,27 +162,58 @@ export default function DigitalTwinPanel({
 
   useEffect(() => {
     setSelectedStationCode(activeOrigin);
+    setAnimState("idle");
   }, [activeOrigin, selectedTrainId]);
 
-  // Animate train movement along the corridor when requested or during loading
-  useEffect(() => {
-    if (animStep === null) return;
-    if (animStep >= points.length - 1) {
-      const resetTimer = window.setTimeout(() => setAnimStep(null), 1200);
-      return () => window.clearTimeout(resetTimer);
-    }
-    const timer = window.setTimeout(() => {
-      setAnimStep((prev) => (prev === null ? null : prev + 1));
-    }, 650);
-    return () => window.clearTimeout(timer);
-  }, [animStep, points.length]);
+  const snapshot = getTrainPositionSnapshot(points, activeOrigin, localStep);
+  const trainMarkerIndex = localStep !== null ? localStep : snapshot?.currentIndex ?? 0;
 
-  const snapshot = getTrainPositionSnapshot(points, activeOrigin);
-  const trainMarkerIndex = animStep !== null ? animStep : snapshot?.currentIndex ?? 0;
+  // Smoothly advance train along the actual corridor route when running
+  useEffect(() => {
+    if (animState !== "running" || !points.length) return;
+    if (trainMarkerIndex >= points.length - 1) {
+      setAnimState("completed");
+      setLocalSegProg(0);
+      onPositionChange?.(points.length - 1, 0);
+      return;
+    }
+
+    const activeSpeed = TWIN_SPEED_OPTIONS.find((s) => s.value === animSpeed) || TWIN_SPEED_OPTIONS[1];
+    const timer = window.setTimeout(() => {
+      const nextSeg = Math.round((localSegProg + 0.1) * 10) / 10;
+      if (nextSeg < 1.0) {
+        setLocalSegProg(nextSeg);
+        onPositionChange?.(trainMarkerIndex, nextSeg);
+      } else {
+        const nextIdx = Math.min(points.length - 1, trainMarkerIndex + 1);
+        setLocalStep(nextIdx);
+        setLocalSegProg(0);
+        setSelectedStationCode(points[nextIdx].station_code);
+        onPositionChange?.(nextIdx, 0);
+        if (nextIdx >= points.length - 1) {
+          setAnimState("completed");
+        }
+      }
+    }, activeSpeed.tickMs);
+
+    return () => window.clearTimeout(timer);
+  }, [animState, animSpeed, localSegProg, trainMarkerIndex, points, onPositionChange]);
+
   const inspectedStation =
     points.find((p) => p.station_code === selectedStationCode) ||
     points[trainMarkerIndex] ||
     null;
+
+  const mapRoute: TrackedRouteStation[] = points.map((pt) => {
+    const meta = stationsMeta[pt.station_code];
+    return {
+      ...pt,
+      latitude: meta?.latitude ?? null,
+      longitude: meta?.longitude ?? null,
+      platforms: meta?.platforms,
+      has_loop: meta?.has_loop,
+    };
+  });
 
   const comparisonData = points.map((pt, i) => ({
     station: pt.station_code,
@@ -141,11 +224,49 @@ export default function DigitalTwinPanel({
         : Math.max(0, Number((pt.predicted_delay_min * 0.6).toFixed(1))),
   }));
 
-  const handleAnimateRoute = () => {
+  const handleStartOrResume = () => {
     if (!points.length) return;
-    const startIdx = Math.max(0, snapshot?.currentIndex ?? 0);
-    setAnimStep(startIdx);
+    if (trainMarkerIndex >= points.length - 1) {
+      setLocalStep(0);
+      setLocalSegProg(0);
+      setSelectedStationCode(points[0].station_code);
+      onPositionChange?.(0, 0);
+    } else if (localStep === null) {
+      const startIdx = Math.max(0, snapshot?.currentIndex ?? 0);
+      setLocalStep(startIdx);
+      setLocalSegProg(0);
+      onPositionChange?.(startIdx, 0);
+    }
+    setAnimState("running");
   };
+
+  const handlePause = () => {
+    if (animState === "running") {
+      setAnimState("paused");
+    }
+  };
+
+  const handleResetAnim = () => {
+    setAnimState("idle");
+    const originIdx = Math.max(0, points.findIndex((p) => p.station_code === activeOrigin));
+    setLocalStep(originIdx);
+    setLocalSegProg(0);
+    if (points[originIdx]) setSelectedStationCode(points[originIdx].station_code);
+    onPositionChange?.(originIdx, 0);
+  };
+
+  const displayAbsorbed =
+    typeof totalDelayAbsorbedMin === "number"
+      ? totalDelayAbsorbedMin
+      : snapshot?.totalDelayAbsorbedMin ?? 0;
+  const displayRecCount =
+    typeof recoveryStationsCount === "number"
+      ? recoveryStationsCount
+      : snapshot?.recoveryStationsCount ?? 0;
+  const displayRecTotal =
+    typeof recoveryStationsTotal === "number"
+      ? recoveryStationsTotal
+      : snapshot?.recoveryStationsTotal ?? points.length;
 
   const title =
     mode === "twin"
@@ -171,22 +292,54 @@ export default function DigitalTwinPanel({
         accent="cyan"
         actions={
           <>
+            {animState === "running" ? (
+              <button
+                type="button"
+                onClick={handlePause}
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium bg-amber-50 border border-amber-200 text-amber-800 hover:bg-amber-100 transition"
+              >
+                <Pause className="w-3.5 h-3.5" /> Pause
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={handleStartOrResume}
+                disabled={!points.length}
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium bg-teal-50 border border-teal-200 text-teal-700 hover:bg-teal-100 disabled:opacity-50 transition"
+              >
+                <Play className="w-3.5 h-3.5" />
+                {animState === "paused" ? "Resume" : animState === "completed" ? "Replay" : "Start"}
+              </button>
+            )}
+            <div className="flex items-center bg-[#F2F7FC] border border-[#CFE0F0] rounded-xl p-0.5 text-[10px] font-semibold">
+              {TWIN_SPEED_OPTIONS.map((sp) => (
+                <button
+                  key={sp.value}
+                  type="button"
+                  onClick={() => setAnimSpeed(sp.value)}
+                  className={`px-2 py-1 rounded-lg transition ${
+                    animSpeed === sp.value
+                      ? "bg-white text-sky-700 shadow-sm"
+                      : "text-slate-500 hover:text-slate-800"
+                  }`}
+                >
+                  {sp.label}
+                </button>
+              ))}
+            </div>
             <button
-              onClick={handleAnimateRoute}
-              disabled={!points.length || animStep !== null}
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium bg-teal-50 border border-teal-200 text-teal-700 hover:bg-teal-100 disabled:opacity-50 transition"
-            >
-              <Route className="w-3.5 h-3.5" />
-              {animStep !== null ? "Animating..." : "Animate Train"}
-            </button>
-            <button
-              onClick={onReset}
+              type="button"
+              onClick={() => {
+                handleResetAnim();
+                onReset();
+              }}
               disabled={loading}
               className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium bg-[#F2F7FC] border border-[#CFE0F0] text-slate-700 hover:bg-[#E5EFF9] disabled:opacity-50 transition"
             >
               <RotateCcw className="w-3.5 h-3.5" /> Reset
             </button>
             <button
+              type="button"
               onClick={onRunSimulation}
               disabled={loading}
               className="flex items-center gap-1.5 px-4 py-1.5 rounded-xl text-xs font-semibold bg-gradient-to-r from-sky-600 to-blue-600 hover:from-sky-500 hover:to-blue-500 disabled:opacity-50 text-white shadow-sm transition"
@@ -341,16 +494,18 @@ export default function DigitalTwinPanel({
               <div className="bg-white border border-[#D8E5F2] rounded-xl p-3.5">
                 <div className="text-[11px] text-slate-500">Total Delay Absorbed</div>
                 <div className="text-xl font-bold text-teal-700 mt-1 tabular-nums">
-                  {points.reduce((acc, p) => acc + p.recovery_amount_min, 0).toFixed(1)} min
+                  {displayAbsorbed.toFixed(1)} min
                 </div>
-                <div className="text-[10px] text-slate-500">Across upcoming blocks</div>
+                <div className="text-[10px] text-slate-500">
+                  {displayAbsorbed > 0 ? "Actual recovery applied" : "Buffers exceeded by segment penalty"}
+                </div>
               </div>
               <div className="bg-white border border-[#D8E5F2] rounded-xl p-3.5">
                 <div className="text-[11px] text-slate-500">Recovery Stations</div>
                 <div className="text-xl font-bold text-sky-700 mt-1 tabular-nums">
-                  {points.filter((p) => p.recovery_amount_min > 0).length} / {points.length}
+                  {displayRecCount} / {displayRecTotal}
                 </div>
-                <div className="text-[10px] text-slate-500">Stations showing recovery</div>
+                <div className="text-[10px] text-slate-500">Stations with actual recovery</div>
               </div>
             </div>
           )}
@@ -548,6 +703,19 @@ export default function DigitalTwinPanel({
               </div>
             )}
 
+            {/* Synced Leaflet Corridor Map */}
+            {mapRoute.some((s) => typeof s.latitude === "number" && typeof s.longitude === "number") && (
+              <CorridorLeafletMap
+                route={mapRoute}
+                currentIndex={trainMarkerIndex}
+                segmentProgress={localSegProg}
+                trainNumber={activeTrainInfo.number}
+                trainName={activeTrainInfo.shortName}
+                movementStatus={snapshot?.status}
+                heightClassName="h-[300px]"
+              />
+            )}
+
             {/* Delay Propagation Chart */}
             <div className="h-56 bg-[#F8FBFF] border border-[#DCE8F4] rounded-xl p-3">
               <div className="text-[11px] font-semibold text-slate-600 mb-1">
@@ -650,7 +818,7 @@ export default function DigitalTwinPanel({
                     <th className="py-2.5 px-3 font-semibold">Pred Arr / Dep</th>
                     <th className="py-2.5 px-3 font-semibold">Run (Sched / Sim)</th>
                     <th className="py-2.5 px-3 font-semibold">Halt / Buffer</th>
-                    <th className="py-2.5 px-3 font-semibold">Pred Delay</th>
+                    <th className="py-2.5 px-3 font-semibold">Delay (In → Out)</th>
                     <th className="py-2.5 px-3 font-semibold">Recovery / Inc</th>
                     <th className="py-2.5 px-3 font-semibold">Status</th>
                   </tr>
@@ -681,7 +849,10 @@ export default function DigitalTwinPanel({
                       <td className="py-2.5 px-3 text-slate-500">
                         {pt.halt_duration_min}m / {pt.recovery_buffer_min}m
                       </td>
-                      <td className="py-2.5 px-3 font-bold text-slate-900">{pt.predicted_delay_min}m</td>
+                      <td className="py-2.5 px-3 font-bold text-slate-900" title={pt.recovery_reason}>
+                        <span className="font-normal text-slate-500">{pt.current_delay_min}m → </span>
+                        {pt.predicted_delay_min}m
+                      </td>
                       <td className="py-2.5 px-3">
                         {pt.recovery_amount_min > 0 ? (
                           <span className="inline-flex items-center gap-1 text-teal-700 font-semibold">

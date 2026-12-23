@@ -1,0 +1,105 @@
+{
+  "model_name": "RandomForestRegressor (140 trees, max_depth=12)",
+  "model_label": "SIMULATION-TRAINED ML MODEL",
+  "is_synthetic_dataset": true,
+  "feature_columns": [
+    "previous_delay_min",
+    "weather_code",
+    "rainfall_mm",
+    "fog_severity",
+    "scheduled_travel_time_min",
+    "actual_simulated_travel_time_min",
+    "halt_duration_min",
+    "recovery_buffer_min",
+    "time_code",
+    "day_code"
+  ],
+  "feature_labels": {
+    "previous_delay_min": "Previous Station Delay",
+    "weather_code": "Weather Category",
+    "rainfall_mm": "Rainfall Assumption (mm)",
+    "fog_severity": "Fog Severity (0-1)",
+    "scheduled_travel_time_min": "Scheduled Travel Time",
+    "actual_simulated_travel_time_min": "Simulated Travel Time",
+    "halt_duration_min": "Scheduled Halt Duration",
+    "recovery_buffer_min": "Recovery Buffer",
+    "time_code": "Time of Travel",
+    "day_code": "Day of Week"
+  },
+  "preprocessing": {
+    "weather_map": {
+      "Clear": 0,
+      "Rain": 1,
+      "Fog": 2,
+      "Storm": 3
+    },
+    "time_map": {
+      "Morning": 0,
+      "Afternoon": 1,
+      "Evening": 2,
+      "Night": 3
+    },
+    "day_map": {
+      "Weekday": 0,
+      "Weekend": 1
+    },
+    "train_medians": {
+      "previous_delay_min": 15.205,
+      "weather_code": 1.0,
+      "rainfall_mm": 0.0,
+      "fog_severity": 0.0,
+      "scheduled_travel_time_min": 29.8,
+      "actual_simulated_travel_time_min": 33.0,
+      "halt_duration_min": 2.0,
+      "recovery_buffer_min": 3.11,
+      "time_code": 1.0,
+      "day_code": 0.0
+    }
+  },
+  "metrics": {
+    "model_name": "RandomForestRegressor (140 trees, max_depth=12)",
+    "model_label": "SIMULATION-TRAINED ML MODEL",
+    "dataset_label": "Documented Synthetic Corridor Dataset (VSKP-RJY, n=2000)",
+    "dataset_size": 2000,
+    "train_size": 1600,
+    "test_size": 400,
+    "split_method": "Chronological 80/20 Split (No Data Leakage)",
+    "mae_min": 1.73,
+    "rmse_min": 2.19,
+    "r2_score": 0.9663,
+    "baseline_dummy_mae_min": 9.54,
+    "baseline_dummy_rmse_min": 12.04,
+    "feature_importances": {
+      "Previous Station Delay": 92.05,
+      "Weather Category": 2.64,
+      "Rainfall Assumption (mm)": 1.9,
+      "Fog Severity (0-1)": 1.71,
+      "Scheduled Travel Time": 0.18,
+      "Simulated Travel Time": 0.16,
+      "Scheduled Halt Duration": 0.12,
+      "Recovery Buffer": 0.83,
+      "Time of Travel": 0.25,
+      "Day of Week": 0.15
+    },
+    "limitations": [
+      "Trained on a synthetic dataset (SIMULATION-TRAINED ML MODEL); does not represent live Indian Railways performance.",
+      "Feature importance shows statistical association within the synthetic model, not real-world physical causation.",
+      "Accidents, signal failures, and track obstructions are excluded from the model and handled manually.",
+      "Assumes single-corridor conditions (Visakhapatnam to Rajahmundry) without network-wide junction knock-ons."
+    ]
+  },
+  "validation": {
+    "valid": true,
+    "dataset_label": "Documented Synthetic Corridor Dataset (VSKP-RJY, n=2000)",
+    "is_synthetic": true,
+    "row_count": 2000,
+    "feature_count": 10,
+    "missing_values": 0,
+    "duplicate_rows": 0,
+    "target_min_min": 0.0,
+    "target_max_min": 99.72,
+    "target_mean_min": 20.1,
+    "target_std_min": 12.7,
+    "loaded_from_artifact": true
+  }
+}

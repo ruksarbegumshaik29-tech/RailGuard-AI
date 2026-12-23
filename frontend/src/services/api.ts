@@ -107,10 +107,18 @@ function parseErrorMessage(rawText: string, statusText: string): string {
 interface RequestOptions extends RequestInit {
   skipAuth?: boolean;
   suppressUnauthorizedEvent?: boolean;
+  timeoutMs?: number;
 }
 
 async function request<T>(path: string, options: RequestOptions = {}): Promise<T> {
-  const { skipAuth = false, suppressUnauthorizedEvent = false, headers: customHeaders, ...fetchOptions } = options;
+  const {
+    skipAuth = false,
+    suppressUnauthorizedEvent = false,
+    timeoutMs = 20000,
+    headers: customHeaders,
+    signal: externalSignal,
+    ...fetchOptions
+  } = options;
   const headers = new Headers(customHeaders);
 
   if (!headers.has("Content-Type") && fetchOptions.body !== undefined) {
@@ -124,10 +132,40 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
     }
   }
 
-  const res = await fetch(`${API_BASE}${path}`, {
-    ...fetchOptions,
-    headers,
-  });
+  const controller = new AbortController();
+  let timedOut = false;
+  const timeoutId = window.setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, timeoutMs);
+
+  const onExternalAbort = () => controller.abort();
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      controller.abort();
+    } else {
+      externalSignal.addEventListener("abort", onExternalAbort, { once: true });
+    }
+  }
+
+  let res: Response;
+  try {
+    res = await fetch(`${API_BASE}${path}`, {
+      ...fetchOptions,
+      headers,
+      signal: controller.signal,
+    });
+  } catch (err) {
+    if (timedOut) {
+      throw new ApiError(408, `Request timed out after ${Math.round(timeoutMs / 1000)}s (${path}).`);
+    }
+    throw err;
+  } finally {
+    window.clearTimeout(timeoutId);
+    if (externalSignal) {
+      externalSignal.removeEventListener("abort", onExternalAbort);
+    }
+  }
 
   if (!res.ok) {
     const text = await res.text();
@@ -202,9 +240,13 @@ export const api = {
     request<SimulateResponse>("/api/simulate", {
       method: "POST",
       body: JSON.stringify(payload),
+      timeoutMs: 60000,
     }),
   runFogRippleDemo: () =>
-    request<SimulateResponse>("/api/demo/fog-ripple", { method: "POST" }),
+    request<SimulateResponse>("/api/demo/fog-ripple", {
+      method: "POST",
+      timeoutMs: 60000,
+    }),
   conflicts: (payload: SimulateRequest) =>
     request("/api/conflicts", {
       method: "POST",
@@ -220,4 +262,109 @@ export const api = {
     request<IncidentRecord>(`/api/incidents/${id}/resolve`, { method: "POST" }),
   history: () =>
     request<{ data_mode?: string; history: SimulationHistoryRecord[] }>("/api/simulation/history"),
+  searchTrains: (query: string) =>
+    request<{ data_mode?: string; query: string; count: number; trains: TrainRecord[] }>(
+      `/api/trains/search?q=${encodeURIComponent(query)}`
+    ),
+  trainRoute: (trainId: string) =>
+    request<{ data_mode?: string; train: TrainRecord; stations: Array<Record<string, unknown>> }>(
+      `/api/trains/${encodeURIComponent(trainId)}/route`
+    ),
+  trainTracking: (
+    trainId: string,
+    params?: {
+      start_station_code?: string;
+      initial_delay_min?: number;
+      weather_category?: string;
+      rainfall_mm?: number;
+      fog_severity?: number;
+      step_index?: number;
+      segment_progress?: number;
+      persist?: boolean;
+    }
+  ) => {
+    const qs = new URLSearchParams();
+    if (params?.start_station_code) qs.set("start_station_code", params.start_station_code);
+    if (params?.initial_delay_min !== undefined) qs.set("initial_delay_min", String(params.initial_delay_min));
+    if (params?.weather_category) qs.set("weather_category", params.weather_category);
+    if (params?.rainfall_mm !== undefined) qs.set("rainfall_mm", String(params.rainfall_mm));
+    if (params?.fog_severity !== undefined) qs.set("fog_severity", String(params.fog_severity));
+    if (params?.step_index !== undefined) qs.set("step_index", String(params.step_index));
+    if (params?.segment_progress !== undefined) qs.set("segment_progress", String(params.segment_progress));
+    if (params?.persist !== undefined) qs.set("persist", String(params.persist));
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return request<import("../types").TrainTrackingResponse>(
+      `/api/trains/${encodeURIComponent(trainId)}/tracking${suffix}`
+    );
+  },
+  trainTrackingHistory: (trainId: string, limit = 15) =>
+    request<{ data_mode?: string; train_id: string; history: import("../types").TrainTrackingHistoryRecord[] }>(
+      `/api/trains/${encodeURIComponent(trainId)}/tracking/history?limit=${limit}`
+    ),
+  simulateTrainStep: (
+    trainId: string,
+    params: {
+      start_station_code?: string;
+      initial_delay_min?: number;
+      weather_category?: string;
+      rainfall_mm?: number;
+      fog_severity?: number;
+      step_index: number;
+      segment_progress?: number;
+      persist?: boolean;
+    }
+  ) => {
+    const qs = new URLSearchParams();
+    if (params.start_station_code) qs.set("start_station_code", params.start_station_code);
+    if (params.initial_delay_min !== undefined) qs.set("initial_delay_min", String(params.initial_delay_min));
+    if (params.weather_category) qs.set("weather_category", params.weather_category);
+    if (params.rainfall_mm !== undefined) qs.set("rainfall_mm", String(params.rainfall_mm));
+    if (params.fog_severity !== undefined) qs.set("fog_severity", String(params.fog_severity));
+    qs.set("step_index", String(params.step_index));
+    if (params.segment_progress !== undefined) qs.set("segment_progress", String(params.segment_progress));
+    if (params.persist !== undefined) qs.set("persist", String(params.persist));
+    return request<import("../types").TrainTrackingResponse>(
+      `/api/trains/${encodeURIComponent(trainId)}/simulate-step?${qs.toString()}`,
+      { method: "POST" }
+    );
+  },
+  routes: (trainId?: string) =>
+    request<{ data_mode?: string; routes: Array<Record<string, unknown>> }>(
+      trainId ? `/api/routes?train_id=${encodeURIComponent(trainId)}` : "/api/routes"
+    ),
+  dashboardSummary: () =>
+    request<import("../types").DashboardSummary>("/api/dashboard/summary"),
+  modelValidation: () =>
+    request<{ data_mode: string; model_label: string; validation: Record<string, unknown> }>(
+      "/api/model/validation"
+    ),
+  predictionHistory: () =>
+    request<{ data_mode?: string; history: import("../types").PredictionHistoryRecord[] }>(
+      "/api/predictions/history"
+    ),
+  delayDnaHistory: () =>
+    request<{ data_mode?: string; history: import("../types").DelayDNAHistoryRecord[] }>(
+      "/api/delay-dna/history"
+    ),
+  recoveryPlans: () =>
+    request<{ data_mode?: string; plans: import("../types").RecoveryPlanRecord[] }>(
+      "/api/recovery/plans"
+    ),
+  whatIf: (payload: SimulateRequest) =>
+    request<SimulateResponse>("/api/what-if", {
+      method: "POST",
+      body: JSON.stringify(payload),
+      timeoutMs: 60000,
+    }),
+  whatIfHistory: () =>
+    request<{ data_mode?: string; history: Array<Record<string, unknown>> }>("/api/what-if/history"),
+  passengerImpact: (payload: SimulateRequest) =>
+    request<import("../types").PassengerImpactSummary>("/api/passenger-impact", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  passengerImpactHistory: () =>
+    request<{ data_mode?: string; history: Array<Record<string, unknown>> }>(
+      "/api/passenger-impact/history"
+    ),
 };

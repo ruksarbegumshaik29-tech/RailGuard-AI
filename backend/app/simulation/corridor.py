@@ -114,6 +114,10 @@ def _weather_segment_penalty(weather: str, rainfall_mm: float, fog_severity: flo
     return round(4.0 + rainfall_mm * 0.06 + fog_severity * 2.5, 1)
 
 
+_PROPAGATE_CACHE: Dict[tuple, Tuple[List[StationJourneyPoint], float]] = {}
+_PROPAGATE_CACHE_MAX = 256
+
+
 def propagate_journey(
     req: RippleRequest,
     buffer_bonus: float = 0.0,
@@ -128,6 +132,24 @@ def propagate_journey(
     validate_train(req.train_id)
     validate_station(req.start_station_code)
     extra_holds = extra_holds or {}
+
+    cache_key = (
+        req.train_id,
+        req.start_station_code,
+        round(float(req.initial_delay_min), 2),
+        req.weather_category,
+        round(float(req.rainfall_mm), 2),
+        round(float(req.fog_severity), 3),
+        round(float(req.recovery_buffer_multiplier), 3),
+        round(float(req.halt_duration_delta_min), 2),
+        req.time_of_travel,
+        req.day_of_week,
+        round(float(buffer_bonus), 3),
+        tuple(sorted((k, round(float(v), 2)) for k, v in extra_holds.items())),
+    )
+    cached = _PROPAGATE_CACHE.get(cache_key)
+    if cached is not None:
+        return [pt.model_copy() for pt in cached[0]], cached[1]
 
     train_cfg = TRAINS[req.train_id]
     sched = train_cfg["schedule"]
@@ -145,11 +167,12 @@ def propagate_journey(
         sched_arr = float(s["arr"])
         halt = max(0.0, float(s["halt"]) + (req.halt_duration_delta_min if s["halt"] > 0 else 0.0))
         sched_dep = sched_arr + halt
-        sched_run = float(s["run"]) if s["run"] > 0 else 18.0
+        sched_run = float(s["run"])
         rec_buf = round(float(s["buffer"]) * req.recovery_buffer_multiplier + buffer_bonus, 2)
         hold_here = extra_holds.get(code, 0.0)
 
         if idx < start_idx:
+            entering_delay = 0.0
             next_delay = 0.0
             ml_pred = 0.0
             add_seg = 0.0
@@ -159,48 +182,60 @@ def propagate_journey(
             reason = "Prior to simulated delay injection point; operating on schedule."
             status = "On Time"
         elif idx == start_idx:
+            entering_delay = 0.0
             next_delay = round(current_delay, 1)
             ml_pred = next_delay
             add_seg = next_delay
             rec_amt = 0.0
             inc_amt = next_delay
-            sim_run = sched_run + next_delay
-            reason = f"Initial simulated delay of {next_delay:.1f} min injected at {st['name']} under {req.weather_category}."
+            sim_run = round(sched_run + next_delay, 1) if sched_run > 0 else next_delay
+            reason = (
+                f"Initial simulated delay of {next_delay:.1f} min injected at {st['name']} under {req.weather_category}."
+                + (
+                    f" Buffer ({rec_buf:.1f}m) not yet applied at injection point."
+                    if rec_buf > 0
+                    else " No recovery buffer available at origin."
+                )
+            )
             status = "Severe Bottleneck" if next_delay >= 20 else "Moderate Delay" if next_delay >= 10 else "Minor Delay" if next_delay > 0 else "On Time"
+            current_delay = next_delay
         else:
-            sim_run = round(sched_run + seg_weather_pen, 1)
-            ml_resp = ml_engine.predict(
+            entering_delay = round(current_delay, 1)
+            effective_sched_run = sched_run if sched_run > 0 else 18.0
+            raw_sim_run = round(effective_sched_run + seg_weather_pen + hold_here, 1)
+            ml_pred = ml_engine.predict_fast(
                 PredictRequest(
                     train_id=req.train_id,
                     station_code=STATIONS[idx - 1]["code"],
-                    previous_delay_min=min(current_delay, 240.0),
+                    previous_delay_min=min(entering_delay, 240.0),
                     weather_category=req.weather_category,
                     rainfall_mm=req.rainfall_mm,
                     fog_severity=req.fog_severity,
-                    scheduled_travel_time_min=sched_run,
-                    actual_simulated_travel_time_min=sim_run,
+                    scheduled_travel_time_min=effective_sched_run,
+                    actual_simulated_travel_time_min=raw_sim_run,
                     halt_duration_min=halt,
                     recovery_buffer_min=rec_buf,
                     time_of_travel=req.time_of_travel,
                     day_of_week=req.day_of_week,
                 )
             )
-            ml_pred = ml_resp.predicted_next_delay_min
             add_seg = round(seg_weather_pen + hold_here, 1)
 
             # Core problem-statement formula
-            formula_next = max(0.0, current_delay + add_seg - rec_buf)
+            formula_next = max(0.0, entering_delay + add_seg - rec_buf)
             # Blend ML prediction (55%) and deterministic formula (45%) for transparent groundedness
             blended_next = round(0.55 * ml_pred + 0.45 * formula_next, 1)
             if hold_here > 0:
                 blended_next = round(blended_next + hold_here * 0.5, 1)
 
             next_delay = max(0.0, blended_next)
-            rec_amt = round(max(0.0, current_delay - next_delay), 1)
-            inc_amt = round(max(0.0, next_delay - current_delay), 1)
+            rec_amt = round(max(0.0, entering_delay - next_delay), 1)
+            inc_amt = round(max(0.0, next_delay - entering_delay), 1)
+            sim_run = max(0.0, round(raw_sim_run - rec_amt, 1))
 
             total_buffer_avail += rec_buf
-            total_buffer_used += min(rec_buf, rec_amt + 0.5) if current_delay > 0 else 0.0
+            if rec_amt > 0:
+                total_buffer_used += min(rec_buf, rec_amt)
 
             if next_delay <= 1.0:
                 status = "On Time"
@@ -213,13 +248,27 @@ def propagate_journey(
             else:
                 status = "Minor Delay"
 
-            reason = (
-                f"Buffer {rec_buf:.1f}m & halt {halt:.0f}m absorbed {rec_amt:.1f}m of delay."
-                if rec_amt > 0
-                else f"{req.weather_category} segment penalty (+{add_seg:.1f}m) exceeded {rec_buf:.1f}m buffer."
-            )
+            if rec_amt > 0:
+                reason = (
+                    f"Buffer {rec_buf:.1f}m & halt {halt:.0f}m absorbed {rec_amt:.1f}m of delay "
+                    f"({entering_delay:.1f}m → {next_delay:.1f}m)."
+                )
+            elif entering_delay == 0.0 and next_delay == 0.0:
+                reason = "Operating on schedule; no upstream delay required recovery."
+            elif add_seg > rec_buf:
+                reason = (
+                    f"No net recovery: {req.weather_category} segment penalty (+{add_seg:.1f}m) exceeded "
+                    f"available buffer ({rec_buf:.1f}m); delay moved {entering_delay:.1f}m → {next_delay:.1f}m."
+                )
+            else:
+                reason = (
+                    f"No net recovery: ML forecast ({ml_pred:.1f}m) and segment load offset buffer ({rec_buf:.1f}m); "
+                    f"delay moved {entering_delay:.1f}m → {next_delay:.1f}m."
+                )
             current_delay = next_delay
 
+        pred_arr_min = round(sched_arr + next_delay)
+        pred_dep_min = pred_arr_min + round(halt)
         opp_score = round(min(100.0, max(0.0, (rec_buf / 5.5) * 65.0 + (halt / 6.0) * 35.0)), 1)
 
         journey.append(
@@ -228,14 +277,14 @@ def propagate_journey(
                 station_name=st["name"],
                 distance_km=st["km"],
                 scheduled_arrival=_fmt_time(sched_arr),
-                predicted_arrival=_fmt_time(sched_arr + next_delay),
+                predicted_arrival=_fmt_time(pred_arr_min),
                 scheduled_departure=_fmt_time(sched_dep),
-                predicted_departure=_fmt_time(sched_dep + next_delay),
+                predicted_departure=_fmt_time(pred_dep_min),
                 scheduled_travel_time_min=sched_run,
                 simulated_travel_time_min=sim_run,
                 halt_duration_min=halt,
                 recovery_buffer_min=rec_buf,
-                current_delay_min=round(current_delay, 1),
+                current_delay_min=entering_delay,
                 ml_predicted_next_delay_min=ml_pred,
                 additional_simulated_delay_min=add_seg,
                 predicted_delay_min=next_delay,
@@ -248,7 +297,11 @@ def propagate_journey(
         )
 
     util_pct = round((total_buffer_used / total_buffer_avail) * 100.0, 1) if total_buffer_avail > 0 else 0.0
-    return journey, min(100.0, util_pct)
+    result_util = min(100.0, util_pct)
+    if len(_PROPAGATE_CACHE) >= _PROPAGATE_CACHE_MAX:
+        _PROPAGATE_CACHE.pop(next(iter(_PROPAGATE_CACHE)))
+    _PROPAGATE_CACHE[cache_key] = ([pt.model_copy() for pt in journey], result_util)
+    return journey, result_util
 
 
 def build_delay_dna(
@@ -498,4 +551,8 @@ def run_full_simulation(req: SimulateRequest, active_incidents_count: int = 0) -
         passenger_impact=pax_summary,
         active_incidents_count=active_incidents_count,
         incident_warning=inc_warning,
+        total_delay_absorbed_min=round(sum(p.recovery_amount_min for p in t1_base), 1),
+        recovery_stations_count=sum(1 for p in t1_base if p.recovery_amount_min > 0),
+        recovery_stations_total=len(t1_base),
+        recovery_buffer_utilization_pct=util_base,
     )

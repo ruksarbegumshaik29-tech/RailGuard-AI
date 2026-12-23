@@ -10,8 +10,10 @@ local sensitivity + feature importance explanations.
 
 from __future__ import annotations
 
+import json
+import warnings
 from pathlib import Path
-from typing import Dict, List
+from typing import Dict, List, Optional
 import joblib
 import numpy as np
 import pandas as pd
@@ -70,6 +72,7 @@ MODEL_LIMITATIONS = [
 ROOT_DIR = Path(__file__).resolve().parent.parent.parent
 SYNTHETIC_CSV_PATH = ROOT_DIR / "data" / "synthetic" / "corridor_delays.csv"
 MODEL_ARTIFACT_PATH = ROOT_DIR / "trained_models" / "railguard_rf_v1.joblib"
+MODEL_METADATA_PATH = ROOT_DIR / "trained_models" / "railguard_rf_v1_metadata.json"
 
 
 def generate_synthetic_dataset(n_samples: int = 2000, seed: int = 2026) -> pd.DataFrame:
@@ -139,15 +142,89 @@ def generate_synthetic_dataset(n_samples: int = 2000, seed: int = 2026) -> pd.Da
     return df
 
 
+def validate_dataset(df: pd.DataFrame) -> Dict[str, object]:
+    """Validate synthetic training dataset schema, completeness, and numeric ranges."""
+    required_cols = FEATURE_COLUMNS + ["next_station_delay_min"]
+    missing_cols = [c for c in required_cols if c not in df.columns]
+    if missing_cols:
+        raise ValueError(f"Dataset is missing required columns: {missing_cols}")
+
+    null_counts = {c: int(df[c].isna().sum()) for c in required_cols}
+    total_nulls = sum(null_counts.values())
+    if total_nulls > 0:
+        raise ValueError(f"Dataset contains {total_nulls} missing values: {null_counts}")
+
+    if len(df) < 100:
+        raise ValueError(f"Dataset has too few rows ({len(df)}); expected at least 100.")
+
+    target = df["next_station_delay_min"]
+    if float(target.min()) < 0.0:
+        raise ValueError("Target column next_station_delay_min contains negative values.")
+
+    duplicate_rows = int(df.duplicated(subset=FEATURE_COLUMNS + ["next_station_delay_min"]).sum())
+    invalid_prev_delay = int((df["previous_delay_min"] < 0).sum())
+    invalid_rainfall = int((df["rainfall_mm"] < 0).sum())
+    invalid_fog = int(((df["fog_severity"] < 0) | (df["fog_severity"] > 1)).sum())
+    if invalid_prev_delay or invalid_rainfall or invalid_fog:
+        raise ValueError(
+            f"Invalid feature ranges detected: prev_delay={invalid_prev_delay}, rainfall={invalid_rainfall}, fog={invalid_fog}"
+        )
+
+    return {
+        "valid": True,
+        "dataset_label": DATASET_LABEL,
+        "is_synthetic": True,
+        "row_count": int(len(df)),
+        "feature_count": len(FEATURE_COLUMNS),
+        "missing_values": total_nulls,
+        "duplicate_rows": duplicate_rows,
+        "target_min_min": round(float(target.min()), 2),
+        "target_max_min": round(float(target.max()), 2),
+        "target_mean_min": round(float(target.mean()), 2),
+        "target_std_min": round(float(target.std()), 2),
+    }
+
+
 class MLEngine:
     def __init__(self) -> None:
         self.model: RandomForestRegressor
         self.metrics: ModelMetricsResponse
         self.train_medians: Dict[str, float] = {}
-        self._train_and_evaluate()
+        self.validation_report: Dict[str, object] = {}
+        self._train_and_evaluate(force_retrain=False)
 
-    def _train_and_evaluate(self) -> None:
-        df = generate_synthetic_dataset()
+    def retrain(self, regenerate_data: bool = False) -> ModelMetricsResponse:
+        """Retrain the RandomForestRegressor, save Joblib + metadata artifacts, and return verified metrics."""
+        if regenerate_data or not SYNTHETIC_CSV_PATH.exists():
+            generate_synthetic_dataset()
+        self._train_and_evaluate(force_retrain=True)
+        return self.metrics
+
+    def _save_metadata_artifact(self) -> None:
+        payload = {
+            "model_name": self.metrics.model_name,
+            "model_label": self.metrics.model_label,
+            "is_synthetic_dataset": True,
+            "feature_columns": FEATURE_COLUMNS,
+            "feature_labels": FEATURE_LABELS,
+            "preprocessing": {
+                "weather_map": WEATHER_MAP,
+                "time_map": TIME_MAP,
+                "day_map": DAY_MAP,
+                "train_medians": self.train_medians,
+            },
+            "metrics": self.metrics.model_dump(),
+            "validation": self.validation_report,
+        }
+        MODEL_METADATA_PATH.parent.mkdir(parents=True, exist_ok=True)
+        MODEL_METADATA_PATH.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+
+    def _train_and_evaluate(self, force_retrain: bool = False) -> None:
+        if SYNTHETIC_CSV_PATH.exists():
+            df = pd.read_csv(SYNTHETIC_CSV_PATH)
+        else:
+            df = generate_synthetic_dataset()
+        self.validation_report = validate_dataset(df)
         X = df[FEATURE_COLUMNS]
         y = df["next_station_delay_min"]
 
@@ -164,14 +241,29 @@ class MLEngine:
         dummy_mae = float(mean_absolute_error(y_test, dummy_preds))
         dummy_rmse = float(np.sqrt(mean_squared_error(y_test, dummy_preds)))
 
-        rf = RandomForestRegressor(
-            n_estimators=140,
-            max_depth=12,
-            min_samples_leaf=3,
-            random_state=2026,
-            n_jobs=-1,
-        )
-        rf.fit(X_train, y_train)
+        loaded_from_disk = False
+        rf: Optional[RandomForestRegressor] = None
+        if not force_retrain and MODEL_ARTIFACT_PATH.exists():
+            try:
+                candidate = joblib.load(MODEL_ARTIFACT_PATH)
+                if isinstance(candidate, RandomForestRegressor) and hasattr(candidate, "feature_importances_"):
+                    rf = candidate
+                    loaded_from_disk = True
+            except Exception:
+                rf = None
+
+        if rf is None:
+            rf = RandomForestRegressor(
+                n_estimators=140,
+                max_depth=12,
+                min_samples_leaf=3,
+                random_state=2026,
+                n_jobs=-1,
+            )
+            rf.fit(X_train, y_train)
+            MODEL_ARTIFACT_PATH.parent.mkdir(parents=True, exist_ok=True)
+            joblib.dump(rf, MODEL_ARTIFACT_PATH)
+
         preds = rf.predict(X_test)
 
         mae = float(mean_absolute_error(y_test, preds))
@@ -183,9 +275,9 @@ class MLEngine:
             for col, imp in zip(FEATURE_COLUMNS, rf.feature_importances_)
         }
 
-        MODEL_ARTIFACT_PATH.parent.mkdir(parents=True, exist_ok=True)
-        joblib.dump(rf, MODEL_ARTIFACT_PATH)
-
+        self.validation_report["loaded_from_artifact"] = loaded_from_disk
+        # Single-row inference is dramatically faster without joblib threadpool spin-up
+        rf.n_jobs = 1
         self.model = rf
         self.metrics = ModelMetricsResponse(
             model_name="RandomForestRegressor (140 trees, max_depth=12)",
@@ -203,6 +295,7 @@ class MLEngine:
             feature_importances=importances,
             limitations=MODEL_LIMITATIONS,
         )
+        self._save_metadata_artifact()
 
     def _request_to_row(self, req: PredictRequest) -> pd.DataFrame:
         return pd.DataFrame(
@@ -222,9 +315,38 @@ class MLEngine:
             ]
         )
 
+    def _request_to_array(self, req: PredictRequest) -> np.ndarray:
+        return np.array(
+            [
+                [
+                    float(req.previous_delay_min),
+                    float(WEATHER_MAP[req.weather_category]),
+                    float(req.rainfall_mm),
+                    float(req.fog_severity),
+                    float(req.scheduled_travel_time_min),
+                    float(req.actual_simulated_travel_time_min),
+                    float(req.halt_duration_min),
+                    float(req.recovery_buffer_min),
+                    float(TIME_MAP[req.time_of_travel]),
+                    float(DAY_MAP[req.day_of_week]),
+                ]
+            ],
+            dtype=np.float64,
+        )
+
+    def predict_fast(self, req: PredictRequest) -> float:
+        """Fast scalar RandomForest prediction without unused local explanation overhead."""
+        arr = self._request_to_array(req)
+        with warnings.catch_warnings():
+            warnings.filterwarnings("ignore", message="X does not have valid feature names.*")
+            return round(float(self.model.predict(arr)[0]), 1)
+
     def predict(self, req: PredictRequest) -> PredictResponse:
         row = self._request_to_row(req)
-        tree_preds = np.array([tree.predict(row.values)[0] for tree in self.model.estimators_])
+        arr = row.values
+        with warnings.catch_warnings():
+            warnings.filterwarnings("ignore", message="X does not have valid feature names.*")
+            tree_preds = np.array([tree.predict(arr)[0] for tree in self.model.estimators_])
 
         pred_mean = round(float(np.mean(tree_preds)), 1)
         std_dev = round(float(np.std(tree_preds)), 2)
@@ -288,11 +410,18 @@ class MLEngine:
             "day_code": req.day_of_week,
         }
 
+        # Batch all 10 feature perturbations into a single model.predict() call (10x faster)
+        base_vals = row.values[0].astype(np.float64)
+        batch = np.repeat(base_vals[np.newaxis, :], len(FEATURE_COLUMNS), axis=0)
+        for i, col in enumerate(FEATURE_COLUMNS):
+            batch[i, i] = float(neutral_vals[col])
+        with warnings.catch_warnings():
+            warnings.filterwarnings("ignore", message="X does not have valid feature names.*")
+            baseline_preds = self.model.predict(batch)
+
         contributions: List[FactorContribution] = []
-        for col in FEATURE_COLUMNS:
-            perturbed = row.copy()
-            perturbed[col] = neutral_vals[col]
-            baseline_pred = float(self.model.predict(perturbed)[0])
+        for i, col in enumerate(FEATURE_COLUMNS):
+            baseline_pred = float(baseline_preds[i])
             local_impact = round(pred_mean - baseline_pred, 2)
             label = FEATURE_LABELS[col]
             imp_pct = self.metrics.feature_importances.get(label, 0.0)

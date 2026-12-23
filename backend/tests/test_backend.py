@@ -213,3 +213,173 @@ def test_incident_crud_and_non_ml_flag():
     resolve_res = client.post(f"/api/incidents/{inc['id']}/resolve", headers=headers)
     assert resolve_res.status_code == 200
     assert resolve_res.json()["status"] == "RESOLVED"
+
+
+def test_jwt_token_format_and_rejection():
+    headers, _ = _create_authenticated_headers()
+    token = headers["Authorization"].split(" ", 1)[1]
+    # Standard HS256 JWT has 3 dot-separated base64url segments
+    assert len(token.split(".")) == 3
+
+    tampered = token[:-2] + ("AA" if not token.endswith("AA") else "BB")
+    res = client.get("/api/auth/me", headers={"Authorization": f"Bearer {tampered}"})
+    assert res.status_code == 401
+
+
+def test_corridor_search_routes_and_dashboard_summary():
+    headers, _ = _create_authenticated_headers()
+
+    search_num = client.get("/api/trains/search?q=12727", headers=headers)
+    assert search_num.status_code == 200
+    assert search_num.json()["count"] == 1
+    assert "Godavari" in search_num.json()["trains"][0]["name"]
+
+    search_name = client.get("/api/trains/search?q=passenger", headers=headers)
+    assert search_name.status_code == 200
+    assert search_name.json()["count"] == 1
+
+    train_detail = client.get("/api/trains/12727_GODAVARI_EXP", headers=headers)
+    assert train_detail.status_code == 200
+    assert len(train_detail.json()["schedule"]) == 8
+
+    station_detail = client.get("/api/stations/DVD", headers=headers)
+    assert station_detail.status_code == 200
+    assert station_detail.json()["station"]["name"] == "Duvvada"
+
+    routes = client.get("/api/routes?train_id=12727_GODAVARI_EXP", headers=headers)
+    assert routes.status_code == 200
+    assert len(routes.json()["routes"]) == 8
+    assert len(routes.json()["railway_routes"]) == 1
+    assert routes.json()["railway_routes"][0]["is_simulated"] is True
+
+    health = client.get("/api/health")
+    assert health.json()["database"]["connected"] is True
+
+    summary = client.get("/api/dashboard/summary", headers=headers)
+    assert summary.status_code == 200
+    body = summary.json()
+    assert body["counts"]["stations"] == 8
+    assert body["counts"]["railway_routes"] == 1
+    assert body["counts"]["trains"] == 2
+    assert body["database"]["orm"] == "SQLAlchemy 2.x"
+    assert body["database"]["tables_count"] >= 15
+
+
+def test_ml_validation_and_persistence_endpoints():
+    headers, _ = _create_authenticated_headers()
+
+    val = client.get("/api/model/validation", headers=headers)
+    assert val.status_code == 200
+    vbody = val.json()["validation"]
+    assert vbody["valid"] is True
+    assert vbody["is_synthetic"] is True
+    assert vbody["row_count"] == 2000
+
+    # Run prediction & verify history persistence
+    pred = client.post(
+        "/api/predict",
+        headers=headers,
+        json={"train_id": "12727_GODAVARI_EXP", "station_code": "TUNI", "previous_delay_min": 18},
+    )
+    assert pred.status_code == 200
+    phist = client.get("/api/predictions/history", headers=headers)
+    assert phist.status_code == 200
+    assert len(phist.json()["history"]) >= 1
+
+    # Run what-if simulation & verify what-if, DNA, and recovery plan persistence
+    wi = client.post(
+        "/api/what-if",
+        headers=headers,
+        json={
+            "scenario_name": "Test Heavy Rain What-If",
+            "weather_category": "Rain",
+            "rainfall_mm": 55,
+            "fog_severity": 0.1,
+            "train1_initial_delay_min": 20,
+        },
+    )
+    assert wi.status_code == 200
+    assert len(client.get("/api/what-if/history", headers=headers).json()["history"]) >= 1
+    assert len(client.get("/api/delay-dna/history", headers=headers).json()["history"]) >= 1
+    assert len(client.get("/api/recovery/plans", headers=headers).json()["plans"]) >= 5
+
+    # Passenger impact endpoint
+    pax = client.post(
+        "/api/passenger-impact",
+        headers=headers,
+        json={"scenario_name": "Pax Check", "train1_passengers": 1400, "train2_passengers": 900},
+    )
+    assert pax.status_code == 200
+    assert pax.json()["total_passenger_minutes_lost"] >= 0
+    assert len(client.get("/api/passenger-impact/history", headers=headers).json()["history"]) >= 1
+
+
+def test_train_tracking_and_history():
+    headers, _ = _create_authenticated_headers()
+
+    # Invalid search returns empty list gracefully
+    empty = client.get("/api/trains/search?q=99999NONEXISTENT", headers=headers)
+    assert empty.status_code == 200
+    assert empty.json()["count"] == 0
+    assert empty.json()["trains"] == []
+
+    # Invalid train ID returns 404
+    missing = client.get("/api/trains/NO_SUCH_TRAIN/tracking", headers=headers)
+    assert missing.status_code == 404
+
+    # Track 12727 Godavari Express at DVD (step 1)
+    tr = client.get(
+        "/api/trains/12727_GODAVARI_EXP/tracking?start_station_code=DVD&step_index=1&persist=true",
+        headers=headers,
+    )
+    assert tr.status_code == 200
+    body = tr.json()
+    assert body["live_gps_available"] is False
+    assert "SIMULATION MODE" in body["tracking_mode"]
+    assert body["simulated_timestamp"]
+    assert body["previous_station"]["station_code"] == "VSKP"
+    assert body["current_station"]["station_code"] == "DVD"
+    assert body["next_station"]["station_code"] == "AKP"
+    assert body["current_station"]["latitude"] is not None
+    assert body["current_station"]["longitude"] is not None
+    assert len(body["route"]) == 8
+
+    # Advance movement simulation via POST /simulate-step (including interpolation)
+    mid_step = client.post(
+        "/api/trains/12727_GODAVARI_EXP/simulate-step?start_station_code=DVD&step_index=1&segment_progress=0.5&persist=false",
+        headers=headers,
+    )
+    assert mid_step.status_code == 200
+    mbody = mid_step.json()
+    assert mbody["train_position"]["between_stations"] == "DVD → AKP"
+    assert mbody["distance_covered_km"] > body["distance_covered_km"]
+    assert mbody["passenger_impact_estimate"]["passenger_minutes_lost"] >= 0
+
+    # Validation rejects out-of-range segment_progress / step_index
+    bad_prog = client.post(
+        "/api/trains/12727_GODAVARI_EXP/simulate-step?step_index=1&segment_progress=1.5",
+        headers=headers,
+    )
+    assert bad_prog.status_code == 422
+
+    bad_step = client.post(
+        "/api/trains/12727_GODAVARI_EXP/simulate-step?step_index=99",
+        headers=headers,
+    )
+    assert bad_step.status_code == 422
+
+    step = client.post(
+        "/api/trains/12727_GODAVARI_EXP/simulate-step?start_station_code=DVD&step_index=4",
+        headers=headers,
+    )
+    assert step.status_code == 200
+    sbody = step.json()
+    assert sbody["current_station"]["station_code"] == "TUNI"
+    assert sbody["progress_pct"] > body["progress_pct"]
+
+    # Verify tracking history persisted
+    hist = client.get("/api/trains/12727_GODAVARI_EXP/tracking/history?limit=10", headers=headers)
+    assert hist.status_code == 200
+    items = hist.json()["history"]
+    assert len(items) >= 2
+    assert any(item["station_code"] == "TUNI" for item in items)

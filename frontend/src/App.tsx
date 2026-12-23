@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import { Loader2 } from "lucide-react";
 import CommandLayout from "./layouts/CommandLayout";
@@ -18,10 +18,13 @@ import {
   setUnauthorizedHandler,
 } from "./services/api";
 import type {
+  DashboardSummary,
+  DelayDNAHistoryRecord,
   ModelMetrics,
   NavSection,
   PredictRequest,
   PredictResponse,
+  PredictionHistoryRecord,
   RippleResponse,
   SimulateRequest,
   SimulateResponse,
@@ -62,7 +65,12 @@ export default function App() {
   const [trains, setTrains] = useState<TrainRecord[]>([]);
   const [selectedTrainId, setSelectedTrainId] = useState<string>("12727_GODAVARI_EXP");
   const [selectedRipple, setSelectedRipple] = useState<RippleResponse | null>(null);
+  const [simStepIndex, setSimStepIndex] = useState<number | null>(null);
+  const [simSegmentProgress, setSimSegmentProgress] = useState<number>(0);
   const [history, setHistory] = useState<SimulationHistoryRecord[]>([]);
+  const [dnaHistory, setDnaHistory] = useState<DelayDNAHistoryRecord[]>([]);
+  const [predictionHistory, setPredictionHistory] = useState<PredictionHistoryRecord[]>([]);
+  const [summary, setSummary] = useState<DashboardSummary | null>(null);
 
   const [metrics, setMetrics] = useState<ModelMetrics | null>(null);
   const [prediction, setPrediction] = useState<PredictResponse | null>(null);
@@ -70,20 +78,36 @@ export default function App() {
   const [form, setForm] = useState<TwinFormState>(DEFAULT_TWIN_FORM);
   const [loadingSim, setLoadingSim] = useState(false);
   const [loadingPredict, setLoadingPredict] = useState(false);
+  const [loadingTrains, setLoadingTrains] = useState(false);
   const [feedback, setFeedback] = useState<{
     type: "loading" | "success" | "error";
     message: string;
   } | null>(null);
+  const dashboardLoadingRef = useRef(false);
 
   const clearProtectedState = useCallback(() => {
+    dashboardLoadingRef.current = false;
     setTrains([]);
     setSelectedRipple(null);
+    setSimStepIndex(null);
+    setSimSegmentProgress(0);
     setHistory([]);
+    setDnaHistory([]);
+    setPredictionHistory([]);
+    setSummary(null);
     setMetrics(null);
     setPrediction(null);
     setSimulation(null);
+    setLoadingSim(false);
+    setLoadingPredict(false);
+    setLoadingTrains(false);
     setActiveNav("dashboard");
     setFeedback(null);
+    try {
+      window.sessionStorage.removeItem("railguard_dash_cache");
+    } catch {
+      // Ignore storage access errors
+    }
   }, []);
 
   const fetchTrainRipple = useCallback(async (trainId: string, f: TwinFormState) => {
@@ -107,47 +131,153 @@ export default function App() {
     }
   }, []);
 
-  const loadDashboardData = useCallback(async () => {
-    setFeedback({ type: "loading", message: "Loading RailGuard AI Digital Twin & ML engine..." });
-    try {
-      const [trRes, m, p, s, histRes] = await Promise.all([
-        api.trains(),
-        api.modelMetrics(),
-        api.predict({
-          train_id: "12727_GODAVARI_EXP",
-          station_code: "DVD",
-          previous_delay_min: 25,
-          weather_category: "Fog",
-          rainfall_mm: 0,
-          fog_severity: 0.85,
-          scheduled_travel_time_min: 18,
-          actual_simulated_travel_time_min: 24,
-          halt_duration_min: 2,
-          recovery_buffer_min: 1.8,
-          time_of_travel: "Morning",
-          day_of_week: "Weekday",
-        }),
-        api.runFogRippleDemo(),
-        api.history(),
-      ]);
-      setTrains(trRes.trains);
-      setMetrics(m);
-      setPrediction(p);
-      setSimulation(s);
-      setHistory(histRes.history);
-      setFeedback(null);
+  const loadDashboardData = useCallback(() => {
+    if (dashboardLoadingRef.current) return;
+    dashboardLoadingRef.current = true;
 
-      await fetchTrainRipple("12727_GODAVARI_EXP", DEFAULT_TWIN_FORM);
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 401) {
-        return;
+    // Hydrate safe cached reference data immediately for instant paint (refreshed below)
+    try {
+      const raw = window.sessionStorage.getItem("railguard_dash_cache");
+      if (raw) {
+        const cached = JSON.parse(raw) as {
+          trains?: TrainRecord[];
+          metrics?: ModelMetrics | null;
+          summary?: DashboardSummary | null;
+        };
+        if (cached.trains?.length) setTrains(cached.trains);
+        if (cached.metrics) setMetrics(cached.metrics);
+        if (cached.summary) setSummary(cached.summary);
       }
-      setFeedback({
-        type: "error",
-        message: err instanceof Error ? err.message : "Failed to load dashboard simulation data.",
-      });
+    } catch {
+      // Ignore cache read/parse errors
     }
-  }, [fetchTrainRipple]);
+
+    const updateCache = (patch: {
+      trains?: TrainRecord[];
+      metrics?: ModelMetrics;
+      summary?: DashboardSummary;
+    }) => {
+      try {
+        const raw = window.sessionStorage.getItem("railguard_dash_cache");
+        const existing = raw ? JSON.parse(raw) : {};
+        window.sessionStorage.setItem("railguard_dash_cache", JSON.stringify({ ...existing, ...patch }));
+      } catch {
+        // Ignore cache write errors
+      }
+    };
+
+    const reportError = (label: string, err: unknown) => {
+      if (err instanceof ApiError && err.status === 401) return;
+      const msg = err instanceof Error ? err.message : "Request failed";
+      setFeedback({ type: "error", message: `${label}: ${msg}` });
+    };
+
+    // Each endpoint loads independently and paints its own UI panel as soon as it resolves
+    setLoadingTrains(true);
+    api
+      .trains()
+      .then((res) => {
+        setTrains(res.trains);
+        updateCache({ trains: res.trains });
+        const activeTrainId = res.trains[0]?.id || "12727_GODAVARI_EXP";
+        setSelectedTrainId(activeTrainId);
+
+        // Fetch train-specific ripple independently (lightweight & cached on backend)
+        api
+          .ripple({
+            train_id: activeTrainId,
+            start_station_code: DEFAULT_TWIN_FORM.train1_start_station,
+            initial_delay_min: DEFAULT_TWIN_FORM.train1_initial_delay_min,
+            weather_category: DEFAULT_TWIN_FORM.weather_category,
+            rainfall_mm: DEFAULT_TWIN_FORM.rainfall_mm,
+            fog_severity: DEFAULT_TWIN_FORM.fog_severity,
+            recovery_buffer_multiplier: DEFAULT_TWIN_FORM.recovery_buffer_multiplier,
+            halt_duration_delta_min: DEFAULT_TWIN_FORM.halt_duration_delta_min,
+            time_of_travel: DEFAULT_TWIN_FORM.time_of_travel,
+            day_of_week: DEFAULT_TWIN_FORM.day_of_week,
+          })
+          .then((r) => setSelectedRipple(r))
+          .catch((err) => reportError("Corridor Ripple", err));
+
+        // Fetch initial ML prediction independently
+        setLoadingPredict(true);
+        api
+          .predict({
+            train_id: activeTrainId,
+            station_code: "DVD",
+            previous_delay_min: 25,
+            weather_category: "Fog",
+            rainfall_mm: 0,
+            fog_severity: 0.85,
+            scheduled_travel_time_min: 18,
+            actual_simulated_travel_time_min: 24,
+            halt_duration_min: 2,
+            recovery_buffer_min: 1.8,
+            time_of_travel: "Morning",
+            day_of_week: "Weekday",
+          })
+          .then((p) => setPrediction(p))
+          .catch((err) => reportError("ML Prediction", err))
+          .finally(() => setLoadingPredict(false));
+      })
+      .catch((err) => reportError("Trains", err))
+      .finally(() => setLoadingTrains(false));
+
+    api
+      .modelMetrics()
+      .then((m) => {
+        setMetrics(m);
+        updateCache({ metrics: m });
+      })
+      .catch((err) => reportError("ML Metrics", err));
+
+    api
+      .dashboardSummary()
+      .then((s) => {
+        setSummary(s);
+        updateCache({ summary: s });
+      })
+      .catch((err) => reportError("Dashboard Summary", err));
+
+    api
+      .history()
+      .then((h) => setHistory(h.history))
+      .catch(() => undefined);
+
+    api
+      .delayDnaHistory()
+      .then((d) => setDnaHistory(d.history))
+      .catch(() => undefined);
+
+    api
+      .predictionHistory()
+      .then((p) => setPredictionHistory(p.history))
+      .catch(() => undefined);
+
+    // Background 5-strategy Digital Twin warmup (never blocks login or dashboard paint)
+    setLoadingSim(true);
+    api
+      .runFogRippleDemo()
+      .then((simRes) => {
+        setSimulation(simRes);
+        api
+          .history()
+          .then((h) => setHistory(h.history))
+          .catch(() => undefined);
+        api
+          .dashboardSummary()
+          .then((s) => {
+            setSummary(s);
+            updateCache({ summary: s });
+          })
+          .catch(() => undefined);
+      })
+      .catch((err) => reportError("Background Simulation", err))
+      .finally(() => {
+        setLoadingSim(false);
+        dashboardLoadingRef.current = false;
+      });
+  }, []);
 
   useEffect(() => {
     setUnauthorizedHandler((msg) => {
@@ -199,7 +329,8 @@ export default function App() {
         if (!active) return;
         setCurrentUser(me);
         setAuthBanner(null);
-        await loadDashboardData();
+        setAuthChecking(false);
+        loadDashboardData();
       } catch (err) {
         if (!active) return;
         clearStoredToken();
@@ -222,11 +353,11 @@ export default function App() {
     };
   }, [clearProtectedState, loadDashboardData]);
 
-  const handleAuthSuccess = async (user: UserPublic) => {
+  const handleAuthSuccess = (user: UserPublic) => {
     setCurrentUser(user);
     setBackendOnline(true);
     setAuthBanner(null);
-    await loadDashboardData();
+    loadDashboardData();
   };
 
   const handleLogout = async () => {
@@ -244,8 +375,15 @@ export default function App() {
     }
   };
 
+  const handlePositionChange = useCallback((stepIndex: number, segProg: number) => {
+    setSimStepIndex(stepIndex);
+    setSimSegmentProgress(segProg);
+  }, []);
+
   const handleSelectTrain = async (trainId: string) => {
     setSelectedTrainId(trainId);
+    setSimStepIndex(null);
+    setSimSegmentProgress(0);
     if (!currentUser) return;
     await fetchTrainRipple(trainId, form);
   };
@@ -256,15 +394,50 @@ export default function App() {
     try {
       const mergedForm = { ...form, ...(overrides || {}) };
       const payload: SimulateRequest = mergedForm;
-      const [res, histRes] = await Promise.all([api.simulate(payload), api.history()]);
+      const [res, histRes, sumRes, dnaHistRes] = await Promise.all([
+        api.simulate(payload),
+        api.history(),
+        api.dashboardSummary(),
+        api.delayDnaHistory(),
+      ]);
       setSimulation(res);
       setHistory(histRes.history);
+      setSummary(sumRes);
+      setDnaHistory(dnaHistRes.history);
       await fetchTrainRipple(selectedTrainId, mergedForm);
       setFeedback({ type: "success", message: `Simulation complete: ${res.scenario_name}` });
     } catch (err) {
       setFeedback({
         type: "error",
         message: err instanceof Error ? err.message : "Simulation error",
+      });
+    } finally {
+      setLoadingSim(false);
+    }
+  };
+
+  const handleRunWhatIf = async (overrides?: Partial<SimulateRequest>) => {
+    setLoadingSim(true);
+    setFeedback({ type: "loading", message: "Running What-If simulation & persisting scenario..." });
+    try {
+      const mergedForm = { ...form, ...(overrides || {}) };
+      const payload: SimulateRequest = mergedForm;
+      const [res, histRes, sumRes, dnaHistRes] = await Promise.all([
+        api.whatIf(payload),
+        api.history(),
+        api.dashboardSummary(),
+        api.delayDnaHistory(),
+      ]);
+      setSimulation(res);
+      setHistory(histRes.history);
+      setSummary(sumRes);
+      setDnaHistory(dnaHistRes.history);
+      await fetchTrainRipple(selectedTrainId, mergedForm);
+      setFeedback({ type: "success", message: `What-If saved: ${res.scenario_name}` });
+    } catch (err) {
+      setFeedback({
+        type: "error",
+        message: err instanceof Error ? err.message : "What-If simulation error",
       });
     } finally {
       setLoadingSim(false);
@@ -297,6 +470,12 @@ export default function App() {
     try {
       const res = await api.predict(payload);
       setPrediction(res);
+      const [predHistRes, sumRes] = await Promise.all([
+        api.predictionHistory(),
+        api.dashboardSummary(),
+      ]);
+      setPredictionHistory(predHistRes.history);
+      setSummary(sumRes);
       setFeedback({
         type: "success",
         message: `Predicted ${res.predicted_next_delay_min} min delay at next block from ${res.station_code}.`,
@@ -322,9 +501,30 @@ export default function App() {
 
   const activeOrigin = isTrain2 ? form.train2_start_station : form.train1_start_station;
   const activeSnapshot = useMemo(
-    () => getTrainPositionSnapshot(activeJourney, activeOrigin),
-    [activeJourney, activeOrigin]
+    () => getTrainPositionSnapshot(activeJourney, activeOrigin, simStepIndex),
+    [activeJourney, activeOrigin, simStepIndex]
   );
+
+  const activeTotalAbsorbed =
+    selectedRipple && selectedRipple.train_id === selectedTrainId && typeof selectedRipple.total_delay_absorbed_min === "number"
+      ? selectedRipple.total_delay_absorbed_min
+      : !isTrain2 && typeof simulation?.total_delay_absorbed_min === "number"
+      ? simulation.total_delay_absorbed_min
+      : activeSnapshot?.totalDelayAbsorbedMin ?? 0;
+
+  const activeRecStationsCount =
+    selectedRipple && selectedRipple.train_id === selectedTrainId && typeof selectedRipple.recovery_stations_count === "number"
+      ? selectedRipple.recovery_stations_count
+      : !isTrain2 && typeof simulation?.recovery_stations_count === "number"
+      ? simulation.recovery_stations_count
+      : activeSnapshot?.recoveryStationsCount ?? 0;
+
+  const activeRecStationsTotal =
+    selectedRipple && selectedRipple.train_id === selectedTrainId && typeof selectedRipple.recovery_stations_total === "number"
+      ? selectedRipple.recovery_stations_total
+      : !isTrain2 && typeof simulation?.recovery_stations_total === "number"
+      ? simulation.recovery_stations_total
+      : activeSnapshot?.recoveryStationsTotal ?? activeJourney.length;
 
   const activeDelayDna =
     selectedRipple && selectedRipple.train_id === selectedTrainId
@@ -338,9 +538,21 @@ export default function App() {
 
   const kpis = {
     totalTrains: trains.length > 0 ? String(trains.length) : "--",
-    totalTrainsSub: trains.length > 0 ? "Registered in SQLite corridor DB" : "Waiting for backend",
-    activeTrains: simulation ? String(trains.length || 2) : "0",
-    activeTrainsSub: simulation ? "Running in Digital Twin simulation" : "Run simulation to start",
+    totalTrainsSub: summary
+      ? `Persisted in ${summary.database.dialect.toUpperCase()} (${summary.counts.simulations} sims)`
+      : trains.length > 0
+      ? "Registered in corridor DB"
+      : loadingTrains
+      ? "Loading corridor trains..."
+      : "Waiting for backend",
+    activeTrains:
+      simulation || selectedRipple
+        ? String(trains.length || 2)
+        : "0",
+    activeTrainsSub:
+      simulation || selectedRipple
+        ? "Running in Digital Twin simulation"
+        : "Loading simulation state...",
     currentDelay: activeSnapshot ? `${activeSnapshot.currentDelayMin} min` : "--",
     currentDelaySub: activeSnapshot
       ? `${selectedTrainInfo?.number ?? ""} at ${activeSnapshot.currentStation.station_code}`
@@ -412,6 +624,13 @@ export default function App() {
               scenarioName={simulation?.scenario_name ?? "OPERATION: THE FOG RIPPLE"}
               weatherLabel={form.weather_category}
               onNavigate={setActiveNav}
+              summary={summary}
+              startStationCode={activeOrigin}
+              initialDelayMin={isTrain2 ? form.train2_initial_delay_min : form.train1_initial_delay_min}
+              rainfallMm={form.rainfall_mm}
+              fogSeverity={form.fog_severity}
+              externalStepIndex={simStepIndex}
+              onPositionChange={handlePositionChange}
             />
           )}
 
@@ -423,6 +642,16 @@ export default function App() {
               snapshot={activeSnapshot}
               weatherLabel={form.weather_category}
               loading={loadingSim}
+              startStationCode={activeOrigin}
+              initialDelayMin={isTrain2 ? form.train2_initial_delay_min : form.train1_initial_delay_min}
+              rainfallMm={form.rainfall_mm}
+              fogSeverity={form.fog_severity}
+              onNavigateToDigitalTwin={() => setActiveNav("digital-twin")}
+              onNavigateToAnalysis={() => setActiveNav("ai-analysis")}
+              showHistory={true}
+              mapHeightClassName="h-[400px]"
+              externalStepIndex={simStepIndex}
+              onPositionChange={handlePositionChange}
             />
           )}
 
@@ -439,6 +668,12 @@ export default function App() {
               onSelectTrain={handleSelectTrain}
               selectedTrainJourney={activeJourney}
               loading={loadingSim}
+              simStepIndex={simStepIndex}
+              simSegmentProgress={simSegmentProgress}
+              onPositionChange={handlePositionChange}
+              totalDelayAbsorbedMin={activeTotalAbsorbed}
+              recoveryStationsCount={activeRecStationsCount}
+              recoveryStationsTotal={activeRecStationsTotal}
             />
           )}
 
@@ -453,6 +688,7 @@ export default function App() {
               onSelectTrain={handleSelectTrain}
               snapshot={activeSnapshot}
               twinForm={form}
+              predictionHistory={predictionHistory}
             />
           )}
 
@@ -467,6 +703,7 @@ export default function App() {
               onSelectTrain={handleSelectTrain}
               snapshot={activeSnapshot}
               twinForm={form}
+              predictionHistory={predictionHistory}
             />
           )}
 
@@ -477,6 +714,7 @@ export default function App() {
               selectedTrainId={selectedTrainId}
               onSelectTrain={handleSelectTrain}
               history={history}
+              dnaHistory={dnaHistory}
             />
           )}
 
@@ -493,6 +731,12 @@ export default function App() {
               onSelectTrain={handleSelectTrain}
               selectedTrainJourney={activeJourney}
               loading={loadingSim}
+              simStepIndex={simStepIndex}
+              simSegmentProgress={simSegmentProgress}
+              onPositionChange={handlePositionChange}
+              totalDelayAbsorbedMin={activeTotalAbsorbed}
+              recoveryStationsCount={activeRecStationsCount}
+              recoveryStationsTotal={activeRecStationsTotal}
             />
           )}
 
@@ -509,6 +753,12 @@ export default function App() {
               onSelectTrain={handleSelectTrain}
               selectedTrainJourney={activeJourney}
               loading={loadingSim}
+              simStepIndex={simStepIndex}
+              simSegmentProgress={simSegmentProgress}
+              onPositionChange={handlePositionChange}
+              totalDelayAbsorbedMin={activeTotalAbsorbed}
+              recoveryStationsCount={activeRecStationsCount}
+              recoveryStationsTotal={activeRecStationsTotal}
             />
           )}
 
@@ -518,7 +768,7 @@ export default function App() {
               simulation={simulation}
               form={form}
               setForm={setForm}
-              onRunCustom={handleRunSimulation}
+              onRunCustom={handleRunWhatIf}
               onReset={handleRunFogDemo}
               loading={loadingSim}
             />

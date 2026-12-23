@@ -121,6 +121,9 @@ class RippleResponse(BaseModel):
     journey: List[StationJourneyPoint]
     delay_dna: DelayDNAFingerprint
     total_propagated_delay_min: float
+    total_delay_absorbed_min: float = 0.0
+    recovery_stations_count: int = 0
+    recovery_stations_total: int = 0
     affected_stations_count: int
     recovery_buffer_utilization_pct: float
 
@@ -208,6 +211,10 @@ class SimulateResponse(BaseModel):
     passenger_impact: PassengerImpactSummary
     active_incidents_count: int
     incident_warning: Optional[str] = None
+    total_delay_absorbed_min: float = 0.0
+    recovery_stations_count: int = 0
+    recovery_stations_total: int = 0
+    recovery_buffer_utilization_pct: float = 0.0
 
 
 class IncidentCreateRequest(BaseModel):

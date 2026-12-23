@@ -23,6 +23,7 @@ import type {
   DayOfWeekType,
   PredictRequest,
   PredictResponse,
+  PredictionHistoryRecord,
   TimeOfTravel,
   TrainRecord,
   WeatherCategory,
@@ -45,6 +46,7 @@ interface Props {
   onSelectTrain: (trainId: string) => void;
   snapshot: TrainPositionSnapshot | null;
   twinForm: TwinFormState;
+  predictionHistory?: PredictionHistoryRecord[];
 }
 
 export default function ExplainableAIPanel({
@@ -57,6 +59,7 @@ export default function ExplainableAIPanel({
   onSelectTrain,
   snapshot,
   twinForm,
+  predictionHistory = [],
 }: Props) {
   const [form, setForm] = useState<PredictRequest>({
     train_id: selectedTrainId || "12727_GODAVARI_EXP",
@@ -638,6 +641,44 @@ export default function ExplainableAIPanel({
           <p className="text-xs text-slate-500">
             No prediction result loaded yet. Open AI Delay Analysis and click Run ML Prediction.
           </p>
+        </SectionCard>
+      )}
+
+      {predictionHistory.length > 0 && (
+        <SectionCard
+          title="Persisted ML Prediction History"
+          subtitle="Latest predictions stored in the database via /api/predictions/history"
+          icon={<Sparkles className="w-4 h-4 text-teal-600" />}
+          accent="cyan"
+        >
+          <div className="overflow-x-auto">
+            <table className="w-full text-xs text-left">
+              <thead className="text-[11px] uppercase tracking-wider text-slate-500 border-b border-[#DCE8F4]">
+                <tr>
+                  <th className="py-2 pr-3">Train</th>
+                  <th className="py-2 pr-3">Station</th>
+                  <th className="py-2 pr-3">Weather</th>
+                  <th className="py-2 pr-3 text-right">Prev Delay</th>
+                  <th className="py-2 pr-3 text-right">Predicted</th>
+                  <th className="py-2 pr-3 text-right">Uncertainty</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#EAF2FA] tabular-nums">
+                {predictionHistory.slice(0, 6).map((row) => (
+                  <tr key={row.id} className="hover:bg-[#F5F9FE]">
+                    <td className="py-2 pr-3 font-medium text-slate-800">{row.train_id}</td>
+                    <td className="py-2 pr-3 font-semibold text-sky-700">{row.station_code}</td>
+                    <td className="py-2 pr-3 text-slate-600">{row.weather_category}</td>
+                    <td className="py-2 pr-3 text-right text-slate-600">{row.previous_delay_min}m</td>
+                    <td className="py-2 pr-3 text-right font-bold text-blue-700">
+                      {row.predicted_next_delay_min}m
+                    </td>
+                    <td className="py-2 pr-3 text-right text-slate-500">±{row.uncertainty_std_min}m</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         </SectionCard>
       )}
     </div>
