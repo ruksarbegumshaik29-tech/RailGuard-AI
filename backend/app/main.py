@@ -46,6 +46,28 @@ from .simulation.corridor import (
     validate_station,
     validate_train,
 )
+from .simulation.scheduler import (
+    SmartScheduleRequest,
+    SmartScheduleResponse,
+    optimize_corridor_schedule,
+)
+from .simulation.multi_scheduler import (
+    CORRIDOR_NAME,
+    SIMULATION_DATA_LABEL,
+    MultiTrainConflictResponse,
+    MultiTrainCreateRequest,
+    MultiTrainOptimizeRequest,
+    MultiTrainOptimizeResponse,
+    add_demo_train,
+    apply_multi_schedule_to_twin,
+    detect_multi_train_conflicts,
+    get_applied_multi_schedule,
+    get_latest_multi_schedule,
+    list_demo_trains,
+    optimize_multi_train_schedule,
+    remove_demo_train,
+    reset_demo_trains,
+)
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
@@ -722,6 +744,110 @@ def check_conflicts(req: SimulateRequest, _user: Dict = Depends(require_auth)):
 
     sim = run_full_simulation(req)
     return sim.conflicts
+
+
+@app.post("/api/smart-schedule/optimize", response_model=SmartScheduleResponse, tags=["Smart Scheduling"])
+def run_smart_schedule_optimization(req: SmartScheduleRequest, _user: Dict = Depends(require_auth)):
+    """Compute delay-aware, weather-bounded, multi-train smart scheduling recommendations."""
+    try:
+        validate_station(req.train1_start_station)
+        validate_station(req.train2_start_station)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    return optimize_corridor_schedule(req)
+
+
+# --- Multi-Train Smart Scheduling (20 Configurable Simulated Trains) ---
+
+
+@app.get("/api/smart-schedule/multi/trains", tags=["Smart Scheduling"])
+def get_multi_train_dataset(
+    weather_category: str = Query(default="Fog"),
+    rainfall_mm: float = Query(default=5.0, ge=0, le=200),
+    fog_severity: float = Query(default=0.85, ge=0, le=1.0),
+    _user: Dict = Depends(require_auth),
+):
+    """Return all configured simulated corridor trains (default: 20 Indian Railways-style demo services)."""
+    trains = list_demo_trains(
+        weather_category=weather_category,  # type: ignore[arg-type]
+        rainfall_mm=rainfall_mm,
+        fog_severity=fog_severity,
+    )
+    return {
+        "data_mode": SIMULATION_DATA_LABEL,
+        "corridor": CORRIDOR_NAME,
+        "count": len(trains),
+        "trains": trains,
+    }
+
+
+@app.post("/api/smart-schedule/multi/trains", status_code=201, tags=["Smart Scheduling"])
+def create_multi_train(req: MultiTrainCreateRequest, _user: Dict = Depends(require_auth)):
+    """Add a new simulated train to the configurable multi-train scheduling dataset."""
+    try:
+        train = add_demo_train(req)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"data_mode": SIMULATION_DATA_LABEL, "train": train}
+
+
+@app.delete("/api/smart-schedule/multi/trains/{train_id}", tags=["Smart Scheduling"])
+def delete_multi_train(train_id: str, _user: Dict = Depends(require_auth)):
+    """Remove a train from the configurable multi-train scheduling dataset (minimum 2 kept)."""
+    try:
+        result = remove_demo_train(train_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"data_mode": SIMULATION_DATA_LABEL, **result}
+
+
+@app.post("/api/smart-schedule/multi/trains/reset", tags=["Smart Scheduling"])
+def reset_multi_trains(_user: Dict = Depends(require_auth)):
+    """Reset the configurable dataset back to the 20 default demo trains."""
+    trains = reset_demo_trains()
+    return {"data_mode": SIMULATION_DATA_LABEL, "count": len(trains), "trains": trains}
+
+
+@app.post("/api/smart-schedule/multi/conflicts", response_model=MultiTrainConflictResponse, tags=["Smart Scheduling"])
+def check_multi_train_conflicts(req: MultiTrainOptimizeRequest, _user: Dict = Depends(require_auth)):
+    """Detect baseline station occupancy and headway separation conflicts across selected trains."""
+    try:
+        return detect_multi_train_conflicts(req)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/smart-schedule/multi/optimize", response_model=MultiTrainOptimizeResponse, tags=["Smart Scheduling"])
+def run_multi_train_optimization(req: MultiTrainOptimizeRequest, _user: Dict = Depends(require_auth)):
+    """Simultaneously optimize 2 to 20+ simulated corridor trains."""
+    try:
+        return optimize_multi_train_schedule(req)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/smart-schedule/multi/latest", tags=["Smart Scheduling"])
+def get_latest_multi_train_result(_user: Dict = Depends(require_auth)):
+    """Return the latest optimized and applied multi-train schedules for comparison / Digital Twin sync."""
+    latest = get_latest_multi_schedule()
+    applied = get_applied_multi_schedule()
+    return {
+        "data_mode": SIMULATION_DATA_LABEL,
+        "has_latest": latest is not None,
+        "has_applied": applied is not None,
+        "latest": latest.model_dump() if latest else None,
+        "applied": applied.model_dump() if applied else None,
+    }
+
+
+@app.post("/api/smart-schedule/multi/apply", tags=["Smart Scheduling"])
+def apply_multi_train_schedule(_user: Dict = Depends(require_auth)):
+    """Apply the latest optimized multi-train schedule to the active Railway Digital Twin state."""
+    try:
+        return apply_multi_schedule_to_twin()
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @app.post("/api/incident", response_model=IncidentResponse, tags=["Incidents"])

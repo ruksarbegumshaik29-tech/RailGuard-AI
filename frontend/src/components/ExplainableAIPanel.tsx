@@ -47,6 +47,7 @@ interface Props {
   snapshot: TrainPositionSnapshot | null;
   twinForm: TwinFormState;
   predictionHistory?: PredictionHistoryRecord[];
+  smartScheduleSlot?: React.ReactNode;
 }
 
 export default function ExplainableAIPanel({
@@ -60,6 +61,7 @@ export default function ExplainableAIPanel({
   snapshot,
   twinForm,
   predictionHistory = [],
+  smartScheduleSlot,
 }: Props) {
   const [form, setForm] = useState<PredictRequest>({
     train_id: selectedTrainId || "12727_GODAVARI_EXP",
@@ -681,6 +683,7 @@ export default function ExplainableAIPanel({
           </div>
         </SectionCard>
       )}
+      {mode === "analysis" && smartScheduleSlot}
     </div>
   );
 }

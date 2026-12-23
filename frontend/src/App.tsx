@@ -9,6 +9,9 @@ import DigitalTwinPanel, { type TwinFormState } from "./components/DigitalTwinPa
 import ExplainableAIPanel from "./components/ExplainableAIPanel";
 import DelayDNAPanel from "./components/DelayDNAPanel";
 import ArenaAndWhatIfPanel from "./components/ArenaAndWhatIfPanel";
+import SmartSchedulingCard from "./components/SmartSchedulingCard";
+import MultiTrainSmartSchedulingPanel from "./components/MultiTrainSmartSchedulingPanel";
+import MultiTrainCorridorSyncCard from "./components/MultiTrainCorridorSyncCard";
 import { FeedbackBanner } from "./components/ui/ControlPrimitives";
 import {
   api,
@@ -18,6 +21,7 @@ import {
   setUnauthorizedHandler,
 } from "./services/api";
 import type {
+  ApplyScheduleParams,
   DashboardSummary,
   DelayDNAHistoryRecord,
   ModelMetrics,
@@ -25,10 +29,13 @@ import type {
   PredictRequest,
   PredictResponse,
   PredictionHistoryRecord,
+  PriorityPolicy,
   RippleResponse,
   SimulateRequest,
   SimulateResponse,
   SimulationHistoryRecord,
+  SmartScheduleResponse,
+  MultiTrainOptimizeResponse,
   TrainRecord,
   UserPublic,
 } from "./types";
@@ -79,6 +86,13 @@ export default function App() {
   const [loadingSim, setLoadingSim] = useState(false);
   const [loadingPredict, setLoadingPredict] = useState(false);
   const [loadingTrains, setLoadingTrains] = useState(false);
+  const [smartSchedule, setSmartSchedule] = useState<SmartScheduleResponse | null>(null);
+  const [loadingSmartSchedule, setLoadingSmartSchedule] = useState(false);
+  const [smartScheduleError, setSmartScheduleError] = useState<string | null>(null);
+  const [smartScheduleApplied, setSmartScheduleApplied] = useState(false);
+  const [multiSchedule, setMultiSchedule] = useState<MultiTrainOptimizeResponse | null>(null);
+  const [appliedMultiSchedule, setAppliedMultiSchedule] = useState<MultiTrainOptimizeResponse | null>(null);
+  const [originalFormSnapshot, setOriginalFormSnapshot] = useState<TwinFormState | null>(null);
   const [feedback, setFeedback] = useState<{
     type: "loading" | "success" | "error";
     message: string;
@@ -101,6 +115,13 @@ export default function App() {
     setLoadingSim(false);
     setLoadingPredict(false);
     setLoadingTrains(false);
+    setSmartSchedule(null);
+    setLoadingSmartSchedule(false);
+    setSmartScheduleError(null);
+    setSmartScheduleApplied(false);
+    setMultiSchedule(null);
+    setAppliedMultiSchedule(null);
+    setOriginalFormSnapshot(null);
     setActiveNav("dashboard");
     setFeedback(null);
     try {
@@ -446,6 +467,10 @@ export default function App() {
 
   const handleRunFogDemo = async () => {
     setForm(DEFAULT_TWIN_FORM);
+    setSmartScheduleApplied(false);
+    setMultiSchedule(null);
+    setAppliedMultiSchedule(null);
+    setOriginalFormSnapshot(null);
     setLoadingSim(true);
     setFeedback({ type: "loading", message: "Running OPERATION: THE FOG RIPPLE..." });
     try {
@@ -463,6 +488,104 @@ export default function App() {
       setLoadingSim(false);
     }
   };
+
+  const handleOptimizeSchedule = async (policyConfig: {
+    priority_policy: PriorityPolicy;
+    allow_departure_shift: boolean;
+    max_departure_shift_min: number;
+    allow_halt_optimization: boolean;
+    allow_buffer_optimization: boolean;
+    min_safe_headway_min: number;
+  }) => {
+    setLoadingSmartSchedule(true);
+    setSmartScheduleError(null);
+    try {
+      const res = await api.optimizeSmartSchedule({
+        ...form,
+        ...policyConfig,
+      });
+      setSmartSchedule(res);
+      setSmartScheduleApplied(false);
+      setFeedback({ type: "success", message: res.status_message });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Failed to optimize schedule";
+      setSmartScheduleError(msg);
+    } finally {
+      setLoadingSmartSchedule(false);
+    }
+  };
+
+  const handleApplyOptimizedSchedule = async (params: ApplyScheduleParams) => {
+    if (!originalFormSnapshot) {
+      setOriginalFormSnapshot({ ...form });
+    }
+    const nextForm: TwinFormState = {
+      ...form,
+      recovery_buffer_multiplier: params.recovery_buffer_multiplier,
+      halt_duration_delta_min: params.halt_duration_delta_min,
+      scenario_name: `Optimized Schedule (${smartSchedule?.priority_policy ?? "SMART"})`,
+    };
+    setForm(nextForm);
+    setSmartScheduleApplied(true);
+    await handleRunSimulation({
+      ...nextForm,
+      custom_hold_station: params.custom_hold_station,
+      custom_hold_min: params.custom_hold_min,
+    });
+  };
+
+  const handleRevertOriginalSchedule = async () => {
+    const restore = originalFormSnapshot || DEFAULT_TWIN_FORM;
+    setForm(restore);
+    setSmartScheduleApplied(false);
+    setMultiSchedule(null);
+    setAppliedMultiSchedule(null);
+    setOriginalFormSnapshot(null);
+    await handleRunSimulation(restore);
+  };
+
+  const handleApplyMultiSchedule = async (
+    res: MultiTrainOptimizeResponse,
+    params: ApplyScheduleParams
+  ) => {
+    if (!originalFormSnapshot) {
+      setOriginalFormSnapshot({ ...form });
+    }
+    const nextForm: TwinFormState = {
+      ...form,
+      recovery_buffer_multiplier: params.recovery_buffer_multiplier,
+      halt_duration_delta_min: params.halt_duration_delta_min,
+      scenario_name: `Multi-Train Optimized (${res.trains_evaluated} Trains • ${res.priority_policy})`,
+    };
+    setForm(nextForm);
+    setAppliedMultiSchedule(res);
+    setSmartScheduleApplied(true);
+    setActiveNav("digital-twin");
+    await handleRunSimulation({
+      ...nextForm,
+      custom_hold_station: params.custom_hold_station,
+      custom_hold_min: params.custom_hold_min,
+    });
+    setFeedback({
+      type: "success",
+      message: `Applied optimized schedule for ${res.trains_evaluated} trains to Digital Twin (${res.total_delay_saved_min}m delay saved, ${res.conflicts_resolved_count} conflict(s) resolved).`,
+    });
+  };
+
+  const renderSmartScheduling = (contextLabel: string, defaultExpandedTable = false) => (
+    <SmartSchedulingCard
+      contextLabel={contextLabel}
+      form={form}
+      result={smartSchedule}
+      loading={loadingSmartSchedule}
+      error={smartScheduleError}
+      applied={smartScheduleApplied}
+      onOptimize={handleOptimizeSchedule}
+      onApplyToDigitalTwin={handleApplyOptimizedSchedule}
+      onRevertOriginal={handleRevertOriginalSchedule}
+      defaultExpandedTable={defaultExpandedTable}
+    />
+  );
 
   const handlePredict = async (payload: PredictRequest) => {
     setLoadingPredict(true);
@@ -674,6 +797,15 @@ export default function App() {
               totalDelayAbsorbedMin={activeTotalAbsorbed}
               recoveryStationsCount={activeRecStationsCount}
               recoveryStationsTotal={activeRecStationsTotal}
+              multiTrainSyncSlot={
+                appliedMultiSchedule ? (
+                  <MultiTrainCorridorSyncCard
+                    schedule={appliedMultiSchedule}
+                    onClearSync={() => setAppliedMultiSchedule(null)}
+                  />
+                ) : null
+              }
+              smartScheduleSlot={renderSmartScheduling("Digital Twin", true)}
             />
           )}
 
@@ -689,6 +821,7 @@ export default function App() {
               snapshot={activeSnapshot}
               twinForm={form}
               predictionHistory={predictionHistory}
+              smartScheduleSlot={renderSmartScheduling("AI Delay Analysis")}
             />
           )}
 
@@ -737,6 +870,7 @@ export default function App() {
               totalDelayAbsorbedMin={activeTotalAbsorbed}
               recoveryStationsCount={activeRecStationsCount}
               recoveryStationsTotal={activeRecStationsTotal}
+              smartScheduleSlot={renderSmartScheduling("Multi-Station Prediction", true)}
             />
           )}
 
@@ -759,6 +893,26 @@ export default function App() {
               totalDelayAbsorbedMin={activeTotalAbsorbed}
               recoveryStationsCount={activeRecStationsCount}
               recoveryStationsTotal={activeRecStationsTotal}
+              smartScheduleSlot={renderSmartScheduling("Recovery Prediction")}
+            />
+          )}
+
+          {activeNav === "smart-scheduling" && (
+            <MultiTrainSmartSchedulingPanel
+              form={form}
+              multiResult={multiSchedule}
+              setMultiResult={(res) => {
+                setMultiSchedule(res);
+                if (!res) setAppliedMultiSchedule(null);
+              }}
+              applied={Boolean(
+                appliedMultiSchedule &&
+                  multiSchedule &&
+                  appliedMultiSchedule.trains_evaluated === multiSchedule.trains_evaluated &&
+                  appliedMultiSchedule.total_delay_optimized_min === multiSchedule.total_delay_optimized_min
+              )}
+              onApplyToDigitalTwin={handleApplyMultiSchedule}
+              onNavigateToDigitalTwin={() => setActiveNav("digital-twin")}
             />
           )}
 
@@ -771,6 +925,7 @@ export default function App() {
               onRunCustom={handleRunWhatIf}
               onReset={handleRunFogDemo}
               loading={loadingSim}
+              smartScheduleSlot={renderSmartScheduling("What-If Simulator")}
             />
           )}
 
@@ -783,6 +938,7 @@ export default function App() {
               onRunCustom={handleRunSimulation}
               onReset={handleRunFogDemo}
               loading={loadingSim}
+              smartScheduleSlot={renderSmartScheduling("Recovery Decision Arena")}
             />
           )}
 
@@ -795,6 +951,7 @@ export default function App() {
               onRunCustom={handleRunSimulation}
               onReset={handleRunFogDemo}
               loading={loadingSim}
+              smartScheduleSlot={renderSmartScheduling("Passenger Impact")}
             />
           )}
         </motion.div>

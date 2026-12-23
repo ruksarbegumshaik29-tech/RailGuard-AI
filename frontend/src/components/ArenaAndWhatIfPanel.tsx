@@ -27,6 +27,7 @@ interface Props {
   onRunCustom: (overrides?: Partial<SimulateRequest> & { objective_weights?: ObjectiveWeights }) => void;
   onReset: () => void;
   loading: boolean;
+  smartScheduleSlot?: React.ReactNode;
 }
 
 const PRESETS: Array<{ label: string; patch: Partial<TwinFormState> }> = [
@@ -98,6 +99,7 @@ export default function ArenaAndWhatIfPanel({
   onRunCustom,
   onReset,
   loading,
+  smartScheduleSlot,
 }: Props) {
   const [weights, setWeights] = useState<ObjectiveWeights>({
     delay_weight: 0.35,
@@ -504,6 +506,7 @@ export default function ArenaAndWhatIfPanel({
           </div>
         </SectionCard>
       )}
+      {smartScheduleSlot}
     </div>
   );
 }

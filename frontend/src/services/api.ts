@@ -367,4 +367,63 @@ export const api = {
     request<{ data_mode?: string; history: Array<Record<string, unknown>> }>(
       "/api/passenger-impact/history"
     ),
+  optimizeSmartSchedule: (payload: import("../types").SmartScheduleRequest) =>
+    request<import("../types").SmartScheduleResponse>("/api/smart-schedule/optimize", {
+      method: "POST",
+      body: JSON.stringify(payload),
+      timeoutMs: 30000,
+    }),
+  multiTrains: (params?: { weather_category?: string; rainfall_mm?: number; fog_severity?: number }) => {
+    const qs = new URLSearchParams();
+    if (params?.weather_category) qs.set("weather_category", params.weather_category);
+    if (params?.rainfall_mm !== undefined) qs.set("rainfall_mm", String(params.rainfall_mm));
+    if (params?.fog_severity !== undefined) qs.set("fog_severity", String(params.fog_severity));
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return request<{
+      data_mode: string;
+      corridor: string;
+      count: number;
+      trains: import("../types").MultiTrainRecord[];
+    }>(`/api/smart-schedule/multi/trains${suffix}`, { timeoutMs: 30000 });
+  },
+  addMultiTrain: (payload: import("../types").MultiTrainCreateRequest) =>
+    request<{ data_mode: string; train: import("../types").MultiTrainRecord }>(
+      "/api/smart-schedule/multi/trains",
+      { method: "POST", body: JSON.stringify(payload) }
+    ),
+  removeMultiTrain: (trainId: string) =>
+    request<{ data_mode: string; removed_id: string; removed_number: string; remaining_count: number }>(
+      `/api/smart-schedule/multi/trains/${encodeURIComponent(trainId)}`,
+      { method: "DELETE" }
+    ),
+  resetMultiTrains: () =>
+    request<{ data_mode: string; count: number; trains: import("../types").MultiTrainRecord[] }>(
+      "/api/smart-schedule/multi/trains/reset",
+      { method: "POST" }
+    ),
+  detectMultiConflicts: (payload: import("../types").MultiTrainOptimizeRequest) =>
+    request<import("../types").MultiTrainConflictResponse>("/api/smart-schedule/multi/conflicts", {
+      method: "POST",
+      body: JSON.stringify(payload),
+      timeoutMs: 30000,
+    }),
+  optimizeMultiSchedule: (payload: import("../types").MultiTrainOptimizeRequest) =>
+    request<import("../types").MultiTrainOptimizeResponse>("/api/smart-schedule/multi/optimize", {
+      method: "POST",
+      body: JSON.stringify(payload),
+      timeoutMs: 60000,
+    }),
+  latestMultiSchedule: () =>
+    request<{
+      data_mode: string;
+      has_latest: boolean;
+      has_applied: boolean;
+      latest: import("../types").MultiTrainOptimizeResponse | null;
+      applied: import("../types").MultiTrainOptimizeResponse | null;
+    }>("/api/smart-schedule/multi/latest"),
+  applyMultiSchedule: () =>
+    request<import("../types").MultiTrainApplyResponse>("/api/smart-schedule/multi/apply", {
+      method: "POST",
+      timeoutMs: 30000,
+    }),
 };

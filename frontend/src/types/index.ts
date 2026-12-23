@@ -61,6 +61,7 @@ export type NavSection =
   | "delay-dna"
   | "multi-station"
   | "recovery-prediction"
+  | "smart-scheduling"
   | "what-if"
   | "recovery-arena"
   | "passenger-impact";
@@ -471,4 +472,318 @@ export interface DashboardSummary {
     tables_count: number;
     url_scheme: string;
   };
+}
+
+export type PriorityPolicy =
+  | "EXPRESS_FIRST"
+  | "BALANCED_FAIRNESS"
+  | "PASSENGER_FIRST"
+  | "CONFLICT_FREE";
+
+export interface SmartScheduleRequest {
+  scenario_name?: string;
+  train1_start_station: string;
+  train1_initial_delay_min: number;
+  train1_passengers: number;
+  train2_start_station: string;
+  train2_initial_delay_min: number;
+  train2_passengers: number;
+  weather_category: WeatherCategory;
+  rainfall_mm: number;
+  fog_severity: number;
+  recovery_buffer_multiplier: number;
+  halt_duration_delta_min: number;
+  time_of_travel: TimeOfTravel;
+  day_of_week: DayOfWeekType;
+  priority_policy: PriorityPolicy;
+  allow_departure_shift: boolean;
+  max_departure_shift_min: number;
+  allow_halt_optimization: boolean;
+  allow_buffer_optimization: boolean;
+  min_safe_headway_min: number;
+}
+
+export interface ScheduleComparisonRow {
+  station_code: string;
+  station_name: string;
+  distance_km: number;
+  platforms: number;
+  has_loop: boolean;
+  scheduled_arrival: string;
+  scheduled_departure: string;
+  original_pred_arrival: string;
+  optimized_pred_arrival: string;
+  original_delay_min: number;
+  optimized_delay_min: number;
+  delay_saved_min: number;
+  original_halt_min: number;
+  optimized_halt_min: number;
+  original_buffer_min: number;
+  optimized_buffer_min: number;
+  original_recovery_min: number;
+  optimized_recovery_min: number;
+  headway_gap_original_min: number;
+  headway_gap_optimized_min: number;
+  conflict_original: boolean;
+  conflict_optimized: boolean;
+  action_note: string;
+}
+
+export interface TrainScheduleSummary {
+  train_id: string;
+  train_name: string;
+  priority: number;
+  passengers: number;
+  scheduled_dest_eta: string;
+  original_dest_eta: string;
+  optimized_dest_eta: string;
+  original_dest_delay_min: number;
+  optimized_dest_delay_min: number;
+  delay_saved_min: number;
+  departure_shift_min: number;
+  original_absorbed_min: number;
+  optimized_absorbed_min: number;
+  original_recovery_stations: number;
+  optimized_recovery_stations: number;
+}
+
+export interface SchedulingRecommendation {
+  id: string;
+  category: string;
+  title: string;
+  explanation: string;
+  expected_impact: string;
+  severity: "high" | "medium" | "info";
+}
+
+export interface ApplyScheduleParams {
+  train1_start_station: string;
+  train1_initial_delay_min: number;
+  train2_start_station: string;
+  train2_initial_delay_min: number;
+  recovery_buffer_multiplier: number;
+  halt_duration_delta_min: number;
+  custom_hold_station: string;
+  custom_hold_min: number;
+  weather_category: WeatherCategory;
+  rainfall_mm: number;
+  fog_severity: number;
+  time_of_travel: TimeOfTravel;
+  day_of_week: DayOfWeekType;
+}
+
+export interface SmartScheduleResponse {
+  data_mode: string;
+  priority_policy: PriorityPolicy;
+  optimization_applied: boolean;
+  status_message: string;
+  score_original: number;
+  score_optimized: number;
+  conflicts_original_count: number;
+  conflicts_optimized_count: number;
+  conflicts_resolved_count: number;
+  total_delay_original_min: number;
+  total_delay_optimized_min: number;
+  total_delay_saved_min: number;
+  passenger_minutes_original: number;
+  passenger_minutes_optimized: number;
+  passenger_minutes_saved: number;
+  fairness_original: number;
+  fairness_optimized: number;
+  train1_summary: TrainScheduleSummary;
+  train2_summary: TrainScheduleSummary;
+  station_comparison: ScheduleComparisonRow[];
+  original_conflicts: ConflictRecord[];
+  optimized_conflicts: ConflictRecord[];
+  recommendations: SchedulingRecommendation[];
+  limitations: string[];
+  original_train1_journey: StationJourneyPoint[];
+  optimized_train1_journey: StationJourneyPoint[];
+  original_train2_journey: StationJourneyPoint[];
+  optimized_train2_journey: StationJourneyPoint[];
+  recommended_apply_params: ApplyScheduleParams;
+}
+
+export type MultiTrainType = "Superfast" | "Express" | "Intercity" | "Passenger" | "Special";
+
+export interface MultiTrainRecord {
+  id: string;
+  number: string;
+  name: string;
+  type: MultiTrainType;
+  route: string;
+  corridor: string;
+  origin_station: string;
+  destination_station: string;
+  priority: number;
+  passengers: number;
+  passenger_capacity: number;
+  scheduled_departure: string;
+  scheduled_arrival: string;
+  predicted_arrival: string;
+  dep_offset_min: number;
+  start_delay_station: string;
+  initial_delay_min: number;
+  predicted_delay_min: number;
+  available_recovery_buffer_min: number;
+  estimated_passenger_impact: number;
+  station_sequence: string[];
+  status: string;
+  is_simulated: boolean;
+}
+
+export interface MultiTrainCreateRequest {
+  number: string;
+  name: string;
+  type: MultiTrainType;
+  route?: string;
+  priority: number;
+  passengers: number;
+  passenger_capacity?: number;
+  dep_offset_min: number;
+  start_delay_station: string;
+  initial_delay_min: number;
+}
+
+export interface MultiTrainOptimizeRequest {
+  train_ids: string[];
+  priority_policy: PriorityPolicy;
+  weather_category: WeatherCategory;
+  rainfall_mm: number;
+  fog_severity: number;
+  recovery_buffer_multiplier: number;
+  halt_duration_delta_min: number;
+  time_of_travel: TimeOfTravel;
+  day_of_week: DayOfWeekType;
+  allow_departure_shift: boolean;
+  max_departure_shift_min: number;
+  allow_halt_optimization: boolean;
+  allow_buffer_optimization: boolean;
+  min_safe_headway_min: number;
+}
+
+export interface MultiTrainConflict {
+  conflict_id: string;
+  station_code: string;
+  station_name: string;
+  train_a_id: string;
+  train_b_id: string;
+  train_a: string;
+  train_b: string;
+  gap_min: number;
+  conflict_type: "Platform Occupancy Overlap" | "Headway Separation Conflict";
+  severity: "HIGH" | "MEDIUM";
+  station_platforms: number;
+}
+
+export interface MultiTrainConflictResponse {
+  data_mode: string;
+  trains_evaluated: number;
+  min_safe_headway_min: number;
+  conflicts_count: number;
+  high_severity_count: number;
+  medium_severity_count: number;
+  conflicts: MultiTrainConflict[];
+  conflicts_by_station: Record<string, number>;
+  conflicts_by_train: Record<string, number>;
+}
+
+export interface MultiTrainDecision {
+  id: string;
+  category: string;
+  title: string;
+  explanation: string;
+  expected_impact: string;
+}
+
+export interface MultiTrainStationPoint {
+  station_code: string;
+  station_name: string;
+  distance_km: number;
+  scheduled_arrival: string;
+  original_pred_arrival: string;
+  optimized_pred_arrival: string;
+  original_delay_min: number;
+  optimized_delay_min: number;
+  delay_saved_min: number;
+  recovery_buffer_min: number;
+  recovery_amount_min: number;
+  halt_duration_min: number;
+  status: string;
+}
+
+export interface MultiTrainResultRow {
+  id: string;
+  number: string;
+  name: string;
+  type: MultiTrainType;
+  route: string;
+  priority: number;
+  passengers: number;
+  passenger_capacity: number;
+  scheduled_departure: string;
+  revised_departure: string;
+  scheduled_arrival: string;
+  original_dest_eta: string;
+  optimized_dest_eta: string;
+  current_delay_min: number;
+  original_dest_delay_min: number;
+  optimized_dest_delay_min: number;
+  delay_saved_min: number;
+  departure_shift_min: number;
+  original_absorbed_min: number;
+  optimized_absorbed_min: number;
+  available_recovery_buffer_min: number;
+  recovery_stations_count: number;
+  conflicts_original_count: number;
+  conflicts_optimized_count: number;
+  original_passenger_impact: number;
+  optimized_passenger_impact: number;
+  passenger_impact_saved: number;
+  status_original: string;
+  status_optimized: string;
+  action_summary: string;
+  decision_reasons: string[];
+  station_journey: MultiTrainStationPoint[];
+}
+
+export interface MultiTrainOptimizeResponse {
+  data_mode: string;
+  corridor: string;
+  priority_policy: PriorityPolicy;
+  trains_evaluated: number;
+  total_trains_optimized: number;
+  optimization_applied: boolean;
+  status_message: string;
+  total_delay_original_min: number;
+  total_delay_optimized_min: number;
+  total_delay_saved_min: number;
+  delay_reduction_pct: number;
+  passenger_minutes_original: number;
+  passenger_minutes_optimized: number;
+  passenger_minutes_saved: number;
+  conflicts_original_count: number;
+  conflicts_optimized_count: number;
+  conflicts_resolved_count: number;
+  total_recovery_opportunities: number;
+  total_delay_absorbed_min: number;
+  applied_buffer_multiplier: number;
+  applied_halt_delta_min: number;
+  trains: MultiTrainResultRow[];
+  original_conflicts: MultiTrainConflict[];
+  optimized_conflicts: MultiTrainConflict[];
+  decision_explanations: MultiTrainDecision[];
+  limitations: string[];
+  recommended_apply_params: ApplyScheduleParams;
+}
+
+export interface MultiTrainApplyResponse {
+  status: string;
+  data_mode: string;
+  corridor: string;
+  trains_synced: number;
+  total_delay_saved_min: number;
+  conflicts_resolved_count: number;
+  recommended_apply_params: ApplyScheduleParams;
+  schedule: MultiTrainOptimizeResponse;
 }

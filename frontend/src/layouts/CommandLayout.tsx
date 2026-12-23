@@ -2,6 +2,7 @@ import React, { useState } from "react";
 import {
   Activity,
   Brain,
+  CalendarClock,
   ChevronLeft,
   ChevronRight,
   Cpu,
@@ -80,6 +81,12 @@ export const NAV_ITEMS: NavItem[] = [
     label: "Recovery Prediction",
     description: "Runtime slack analysis & upcoming recovery window intelligence",
     icon: Activity,
+  },
+  {
+    id: "smart-scheduling",
+    label: "Smart Scheduling",
+    description: "Delay-aware, weather-bounded multi-train timetable optimization",
+    icon: CalendarClock,
   },
   {
     id: "what-if",
@@ -200,7 +207,7 @@ export default function CommandLayout({
           </button>
         </div>
 
-        {/* 11 Menu Items */}
+        {/* 12 Menu Items */}
         <nav className="p-2.5 flex-1 overflow-y-auto space-y-1">
           {NAV_ITEMS.map((item) => {
             const Icon = item.icon;

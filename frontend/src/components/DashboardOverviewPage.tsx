@@ -3,6 +3,7 @@ import {
   Activity,
   ArrowRight,
   Brain,
+  CalendarClock,
   Clock,
   CloudRain,
   Dna,
@@ -97,6 +98,13 @@ const FEATURE_CARDS: Array<{
     desc: "Runtime slack and recovery opportunity intelligence",
     icon: Activity,
     tone: "text-emerald-600 bg-emerald-50 border-emerald-200",
+  },
+  {
+    nav: "smart-scheduling",
+    title: "Smart Scheduling",
+    desc: "Original vs optimized timetable, priority & conflict resolution",
+    icon: CalendarClock,
+    tone: "text-teal-700 bg-teal-50 border-teal-200",
   },
   {
     nav: "what-if",

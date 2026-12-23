@@ -86,6 +86,8 @@ interface Props {
   totalDelayAbsorbedMin?: number;
   recoveryStationsCount?: number;
   recoveryStationsTotal?: number;
+  smartScheduleSlot?: React.ReactNode;
+  multiTrainSyncSlot?: React.ReactNode;
 }
 
 export default function DigitalTwinPanel({
@@ -106,6 +108,8 @@ export default function DigitalTwinPanel({
   totalDelayAbsorbedMin,
   recoveryStationsCount,
   recoveryStationsTotal,
+  smartScheduleSlot,
+  multiTrainSyncSlot,
 }: Props) {
   const isTrain2 = selectedTrainId === "17240_VSKP_RJY_PASS";
   const activeOrigin = isTrain2 ? form.train2_start_station : form.train1_start_station;
@@ -878,6 +882,10 @@ export default function DigitalTwinPanel({
           )}
         </>
       )}
+
+      {multiTrainSyncSlot}
+
+      {smartScheduleSlot}
     </div>
   );
 }
